@@ -143,6 +143,16 @@ static unsigned long spitz_cf_mfp_config[] __initdata = {
 	GPIO94_GPIO,	/* CF_CD */
 	GPIO105_GPIO,	/* CF_IRQ, socket 0 */
 	GPIO106_GPIO,	/* CF2_IRQ, socket 1 */
+
+	/* Audio: the device tree does not mux the I2S pins either */
+	GPIO28_I2S_BITCLK_OUT,
+	GPIO29_I2S_SDATA_IN,
+	GPIO30_I2S_SDATA_OUT,
+	GPIO31_I2S_SYNC,
+
+	/* The codec control bus is i2c-gpio, so these must be plain GPIO */
+	GPIO117_GPIO,
+	GPIO118_GPIO,
 };
 
 /*

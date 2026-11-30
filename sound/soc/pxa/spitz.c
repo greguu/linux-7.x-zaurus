@@ -15,6 +15,7 @@
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
 #include <linux/gpio/consumer.h>
+#include <linux/of.h>
 #include <sound/core.h>
 #include <sound/pcm.h>
 #include <sound/soc.h>
@@ -287,7 +288,32 @@ static struct snd_soc_card snd_soc_spitz = {
 static int spitz_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = &snd_soc_spitz;
+	struct device_node *np = pdev->dev.of_node;
+	struct device_node *i2s_np, *codec_np;
 	int ret;
+
+	/*
+	 * DT boot: the I2S controller and the WM8750 are matched by node, not
+	 * by the legacy platform device names (the codec i2c bus number is
+	 * dynamic). The I2S component also provides the PCM/DMA ops.
+	 */
+	if (np) {
+		i2s_np = of_parse_phandle(np, "sharp,i2s", 0);
+		codec_np = of_parse_phandle(np, "sharp,codec", 0);
+		if (!i2s_np || !codec_np) {
+			of_node_put(i2s_np);
+			of_node_put(codec_np);
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "missing sharp,i2s or sharp,codec\n");
+		}
+		wm8750_cpus[0].name = NULL;
+		wm8750_cpus[0].dai_name = NULL;
+		wm8750_cpus[0].of_node = i2s_np;
+		wm8750_platforms[0].name = NULL;
+		wm8750_platforms[0].of_node = i2s_np;
+		wm8750_codecs[0].name = NULL;
+		wm8750_codecs[0].of_node = codec_np;
+	}
 
 	gpiod_mic = devm_gpiod_get(&pdev->dev, "mic", GPIOD_OUT_LOW);
 	if (IS_ERR(gpiod_mic))
@@ -309,9 +335,16 @@ static int spitz_probe(struct platform_device *pdev)
 	return ret;
 }
 
+static const struct of_device_id spitz_audio_of_match[] = {
+	{ .compatible = "sharp,spitz-audio" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, spitz_audio_of_match);
+
 static struct platform_driver spitz_driver = {
 	.driver		= {
 		.name	= "spitz-audio",
+		.of_match_table = spitz_audio_of_match,
 		.pm     = &snd_soc_pm_ops,
 	},
 	.probe		= spitz_probe,
