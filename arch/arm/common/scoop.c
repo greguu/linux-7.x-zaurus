@@ -14,6 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/export.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <asm/hardware/scoop.h>
 
 /* PCMCIA to Scoop linkage
@@ -175,6 +176,27 @@ static int scoop_resume(struct platform_device *dev)
 #define scoop_resume	NULL
 #endif
 
+static int scoop_probe_dt(struct platform_device *pdev, struct scoop_config *inf)
+{
+	struct device_node *np = pdev->dev.of_node;
+	u32 val;
+
+	if (!of_property_read_u32(np, "sharp,suspend-clr", &val))
+		inf->suspend_clr = val;
+	if (!of_property_read_u32(np, "sharp,suspend-set", &val))
+		inf->suspend_set = val;
+	if (!of_property_read_u32(np, "sharp,io-dir", &val))
+		inf->io_dir = val;
+	if (!of_property_read_u32(np, "sharp,io-out", &val))
+		inf->io_out = val;
+	if (!of_property_read_u32(np, "sharp,gpio-base", &val))
+		inf->gpio_base = val;
+	if (!of_property_read_u32(np, "sharp,cpr", &val))
+		inf->cpr = val;
+
+	return 0;
+}
+
 static int scoop_probe(struct platform_device *pdev)
 {
 	struct scoop_dev *devptr;
@@ -185,13 +207,23 @@ static int scoop_probe(struct platform_device *pdev)
 	if (!mem)
 		return -EINVAL;
 
+	if (pdev->dev.of_node) {
+		inf = devm_kzalloc(&pdev->dev, sizeof(*inf), GFP_KERNEL);
+		if (!inf)
+			return -ENOMEM;
+		ret = scoop_probe_dt(pdev, inf);
+		if (ret)
+			return ret;
+	} else {
+		inf = pdev->dev.platform_data;
+	}
+
 	devptr = kzalloc_obj(struct scoop_dev);
 	if (!devptr)
 		return -ENOMEM;
 
 	spin_lock_init(&devptr->scoop_lock);
 
-	inf = pdev->dev.platform_data;
 	devptr->base = ioremap(mem->start, resource_size(mem));
 
 	if (!devptr->base) {
@@ -205,7 +237,7 @@ static int scoop_probe(struct platform_device *pdev)
 
 	iowrite16(0x0140, devptr->base + SCOOP_MCR);
 	reset_scoop(&pdev->dev);
-	iowrite16(0x0000, devptr->base + SCOOP_CPR);
+	iowrite16(inf->cpr, devptr->base + SCOOP_CPR);
 	iowrite16(inf->io_dir & 0xffff, devptr->base + SCOOP_GPCR);
 	iowrite16(inf->io_out & 0xffff, devptr->base + SCOOP_GPWR);
 
@@ -222,6 +254,7 @@ static int scoop_probe(struct platform_device *pdev)
 		devptr->gpio.get = scoop_gpio_get;
 		devptr->gpio.direction_input = scoop_gpio_direction_input;
 		devptr->gpio.direction_output = scoop_gpio_direction_output;
+		devptr->gpio.parent = &pdev->dev;
 
 		ret = gpiochip_add_data(&devptr->gpio, devptr);
 		if (ret)
@@ -251,6 +284,12 @@ static void scoop_remove(struct platform_device *pdev)
 	kfree(sdev);
 }
 
+static const struct of_device_id scoop_of_match[] = {
+	{ .compatible = "sharp,scoop" },
+	{ .compatible = "sharp,scoop-gpio" },
+	{ }
+};
+
 static struct platform_driver scoop_driver = {
 	.probe		= scoop_probe,
 	.remove		= scoop_remove,
@@ -258,6 +297,7 @@ static struct platform_driver scoop_driver = {
 	.resume		= scoop_resume,
 	.driver		= {
 		.name	= "sharp-scoop",
+		.of_match_table = scoop_of_match,
 	},
 };
 
@@ -266,4 +306,4 @@ static int __init scoop_init(void)
 	return platform_driver_register(&scoop_driver);
 }
 
-subsys_initcall(scoop_init);
+device_initcall(scoop_init);
