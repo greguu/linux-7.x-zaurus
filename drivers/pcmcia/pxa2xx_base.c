@@ -206,7 +206,11 @@ pxa2xx_pcmcia_frequency_change(struct soc_pcmcia_socket *skt,
 
 void pxa2xx_configure_sockets(struct device *dev, struct pcmcia_low_level *ops)
 {
-	pxa_smemc_set_pcmcia_socket(1);
+	/* MECR:NOS is needed when a socket above 0 is in use */
+	if ((ops->first + ops->nr) > 1)
+		pxa_smemc_set_pcmcia_socket(2);
+	else
+		pxa_smemc_set_pcmcia_socket(1);
 }
 EXPORT_SYMBOL(pxa2xx_configure_sockets);
 
