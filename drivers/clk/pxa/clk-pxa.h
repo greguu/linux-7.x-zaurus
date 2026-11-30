@@ -21,10 +21,12 @@
 	static struct clk_hw name ## _rate_hw;			\
 	static const struct clk_ops name ## _mux_ops = {	\
 		.get_parent = name ## _get_parent,		\
+		.determine_rate = clk_hw_determine_rate_no_reparent, \
 		.set_parent = dummy_clk_set_parent,		\
 	};							\
 	static const struct clk_ops name ## _rate_ops = {	\
 		.recalc_rate = name ## _get_rate,		\
+		.determine_rate = clk_hw_determine_rate_no_reparent, \
 	};							\
 	static struct clk * __init clk_register_ ## name(void)	\
 	{							\
@@ -40,6 +42,7 @@
 	static struct clk_hw name ## _rate_hw;			\
 	static const struct clk_ops name ## _rate_ops = {	\
 		.recalc_rate = name ## _get_rate,		\
+		.determine_rate = clk_hw_determine_rate_no_reparent, \
 	};							\
 	static struct clk * __init clk_register_ ## name(void)	\
 	{							\

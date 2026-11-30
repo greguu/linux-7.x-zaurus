@@ -18,6 +18,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/lcd.h>
+#include <linux/of_device.h>
 #include <linux/spi/spi.h>
 #include <linux/spi/corgi_lcd.h>
 #include <linux/slab.h>
@@ -169,6 +170,7 @@ static void lcdtg_set_common_voltage(struct corgi_lcd *lcd,
 
 static int corgi_ssp_lcdtg_send(struct corgi_lcd *lcd, int adrs, uint8_t data)
 {
+	int ret;
 	struct spi_message msg;
 	struct spi_transfer xfer = {
 		.len		= 1,
@@ -180,7 +182,12 @@ static int corgi_ssp_lcdtg_send(struct corgi_lcd *lcd, int adrs, uint8_t data)
 	spi_message_init(&msg);
 	spi_message_add_tail(&xfer, &msg);
 
-	return spi_sync(lcd->spi_dev, &msg);
+	ret = spi_sync(lcd->spi_dev, &msg);
+	if (ret)
+		dev_warn_ratelimited(&lcd->spi_dev->dev,
+				     "panel SPI write adrs=%d failed: %d\n",
+				     adrs, ret);
+	return ret;
 }
 
 /* Set Phase Adjust */
@@ -465,6 +472,11 @@ static int corgi_lcd_resume(struct device *dev)
 	corgibl_flags &= ~CORGIBL_SUSPENDED;
 	corgi_lcd_set_power(lcd->lcd_dev, LCD_POWER_ON);
 	backlight_update_status(lcd->bl_dev);
+	dev_info(dev, "resume: power=%d bl_on=%d bl_cont=%d intensity=%d\n",
+		 lcd->power,
+		 lcd->backlight_on ? gpiod_get_value_cansleep(lcd->backlight_on) : -1,
+		 lcd->backlight_cont ? gpiod_get_value_cansleep(lcd->backlight_cont) : -1,
+		 lcd->intensity);
 	return 0;
 }
 #endif
@@ -496,7 +508,7 @@ static int corgi_lcd_probe(struct spi_device *spi)
 	struct corgi_lcd *lcd;
 	int ret = 0;
 
-	if (pdata == NULL) {
+	if (!pdata && !dev_fwnode(&spi->dev)) {
 		dev_err(&spi->dev, "platform data not available\n");
 		return -EINVAL;
 	}
@@ -513,31 +525,32 @@ static int corgi_lcd_probe(struct spi_device *spi)
 		return PTR_ERR(lcd->lcd_dev);
 
 	lcd->power = LCD_POWER_OFF;
-	lcd->mode = (pdata) ? pdata->init_mode : CORGI_LCD_MODE_VGA;
+	lcd->mode = pdata ? pdata->init_mode : CORGI_LCD_MODE_VGA;
 
 	memset(&props, 0, sizeof(struct backlight_properties));
 	props.type = BACKLIGHT_RAW;
-	props.max_brightness = pdata->max_intensity;
+	props.max_brightness = pdata ? pdata->max_intensity : 0x2f;
+
 	lcd->bl_dev = devm_backlight_device_register(&spi->dev, "corgi_bl",
-						&spi->dev, lcd, &corgi_bl_ops,
-						&props);
+						     &spi->dev, lcd,
+					      &corgi_bl_ops, &props);
 	if (IS_ERR(lcd->bl_dev))
 		return PTR_ERR(lcd->bl_dev);
 
-	lcd->bl_dev->props.brightness = pdata->default_intensity;
+	lcd->bl_dev->props.brightness = pdata ? pdata->default_intensity : 0x1f;
 	lcd->bl_dev->props.power = BACKLIGHT_POWER_ON;
 
 	ret = setup_gpio_backlight(lcd, pdata);
 	if (ret)
 		return ret;
 
-	lcd->kick_battery = pdata->kick_battery;
+	lcd->kick_battery = pdata ? pdata->kick_battery : NULL;
 
 	spi_set_drvdata(spi, lcd);
 	corgi_lcd_set_power(lcd->lcd_dev, LCD_POWER_ON);
 	backlight_update_status(lcd->bl_dev);
 
-	lcd->limit_mask = pdata->limit_mask;
+	lcd->limit_mask = pdata ? pdata->limit_mask : 0x0b;
 	the_corgi_lcd = lcd;
 	return 0;
 }
@@ -561,9 +574,15 @@ static struct spi_driver corgi_lcd_driver = {
 	.remove		= corgi_lcd_remove,
 };
 
+static const struct of_device_id corgi_lcd_of_match[] = {
+	{ .compatible = "sharp,corgi-lcd" },
+	{ },
+};
+
 module_spi_driver(corgi_lcd_driver);
 
 MODULE_DESCRIPTION("LCD and backlight driver for SHARP C7x0/Cxx00");
 MODULE_AUTHOR("Eric Miao <eric.miao@marvell.com>");
 MODULE_LICENSE("GPL");
 MODULE_ALIAS("spi:corgi-lcd");
+MODULE_DEVICE_TABLE(of, corgi_lcd_of_match);

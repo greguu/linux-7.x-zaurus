@@ -51,15 +51,32 @@ static int pxa2xx_pctrl_get_group_pins(struct pinctrl_dev *pctldev,
 	return 0;
 }
 
+static int pxa2xx_dt_node_to_map_wrapper(struct pinctrl_dev *pctldev,
+					 struct device_node *np,
+					 struct pinctrl_map **map,
+					 unsigned *num_maps);
+
 static const struct pinctrl_ops pxa2xx_pctl_ops = {
 #ifdef CONFIG_OF
-	.dt_node_to_map		= pinconf_generic_dt_node_to_map_all,
+	.dt_node_to_map		= pxa2xx_dt_node_to_map_wrapper,
 	.dt_free_map		= pinctrl_utils_free_map,
 #endif
 	.get_groups_count	= pxa2xx_pctrl_get_groups_count,
 	.get_group_name		= pxa2xx_pctrl_get_group_name,
 	.get_group_pins		= pxa2xx_pctrl_get_group_pins,
 };
+
+static int pxa2xx_dt_node_to_map_wrapper(struct pinctrl_dev *pctldev,
+					 struct device_node *np,
+					 struct pinctrl_map **map,
+					 unsigned *num_maps)
+{
+	struct pxa_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+
+	if (pctl->dt_node_to_map)
+		return pctl->dt_node_to_map(pctldev, np, map, num_maps);
+	return pinconf_generic_dt_node_to_map_all(pctldev, np, map, num_maps);
+}
 
 static struct pxa_desc_function *
 pxa_desc_by_func_group(struct pxa_pinctrl *pctl, const char *pin_name,
@@ -156,16 +173,20 @@ static int pxa2xx_pmx_set_mux(struct pinctrl_dev *pctldev, unsigned function,
 	shift = (pin % 16) << 1;
 	dev_dbg(pctl->dev, "set_mux(pin=%d): af=%d dir=%d\n",
 		pin, df->muxval >> 1, df->muxval & 0x1);
+	pr_info("diag7: set_mux pin=%d af=%d dir=%d gafr_pre\n",
+		pin, df->muxval >> 1, df->muxval & 0x1);
 
 	spin_lock_irqsave(&pctl->lock, flags);
 
 	val = readl_relaxed(gafr);
 	val = (val & ~(0x3 << shift)) | ((df->muxval >> 1) << shift);
 	writel_relaxed(val, gafr);
+	pr_info("diag7: set_mux pin=%d gafr_done\n", pin);
 
 	val = readl_relaxed(gpdr);
 	val = (val & ~BIT(pin % 32)) | ((df->muxval & 1) ? BIT(pin % 32) : 0);
 	writel_relaxed(val, gpdr);
+	pr_info("diag7: set_mux pin=%d gpdr_done\n", pin);
 
 	spin_unlock_irqrestore(&pctl->lock, flags);
 
@@ -369,7 +390,11 @@ static int pxa2xx_build_state(struct pxa_pinctrl *pctl,
 int pxa2xx_pinctrl_init(struct platform_device *pdev,
 			const struct pxa_desc_pin *ppins, int npins,
 			void __iomem *base_gafr[], void __iomem *base_gpdr[],
-			void __iomem *base_pgsr[])
+			void __iomem *base_pgsr[],
+			int (*dt_node_to_map)(struct pinctrl_dev *,
+					      struct device_node *,
+					      struct pinctrl_map **,
+					      unsigned *))
 {
 	struct pxa_pinctrl *pctl;
 	int ret, i, maxpin = 0;
@@ -396,6 +421,7 @@ int pxa2xx_pinctrl_init(struct platform_device *pdev,
 	pctl->desc = pxa2xx_pinctrl_desc;
 	pctl->desc.name = dev_name(&pdev->dev);
 	pctl->desc.owner = THIS_MODULE;
+	pctl->dt_node_to_map = dt_node_to_map;
 
 	for (i = 0; i < roundup(maxpin, 16); i += 16)
 		pctl->base_gafr[i / 16] = base_gafr[i / 16];
