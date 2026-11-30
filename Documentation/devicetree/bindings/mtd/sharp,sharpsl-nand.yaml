@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mtd/sharp,sharpsl-nand.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SL Series (Zaurus) NAND flash
+
+description: |
+  NAND flash behind the SMEMC chip-select 3 control port of the Sharp
+  SL-C1000 (Akita), SL-C3000 (Spitz), SL-C3100 (Borzoi) and SL-C3200
+  (Terrier). The driver uses the PXA27x hardware ECC engine (3 bytes per
+  256 bytes of data).
+
+  Partitions are not described by default. The partition parsers run in this
+  order: "mtdparts=" on the kernel command line, a "partitions" child node
+  (fixed-partitions), then the Sharp FTL partition table stored on the flash
+  (smf/root/home). A "partitions" child node therefore replaces the on-flash
+  table.
+
+maintainers:
+  - TODO <todo@example.invalid>
+
+properties:
+  compatible:
+    const: sharp,sharpsl-nand
+
+  reg:
+    maxItems: 1
+
+  '#address-cells':
+    const: 1
+
+  '#size-cells':
+    const: 1
+
+  sharp,bbt-len:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [1, 2]
+    default: 2
+    description:
+      Length of the 0xff bad block marker pattern at OOB offset 4. 1 for the
+      Akita and Borzoi/Terrier flash, 2 for the Spitz.
+
+  sharp,ecc-layout:
+    $ref: /schemas/types.yaml#/definitions/string
+    enum: [akita]
+    description:
+      OOB layout of the factory-formatted flash. "akita" selects the scattered
+      layout of the SL-C1000 and SL-C3100/C3200 (ECC bytes at +5, +1..3 and
+      +6..7 of every 16 OOB bytes). When absent the NAND core default layout
+      is used (SL-C3000).
+
+  sharp,smf-writable:
+    type: boolean
+    description:
+      The "smf" partition found in the Sharp FTL table (the FTL-managed Sharp
+      firmware area) is read-only by default. Set this to allow writes from
+      Linux.
+
+patternProperties:
+  '^partitions(-.+)?$':
+    type: object
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    nand@c000000 {
+        compatible = "sharp,sharpsl-nand";
+        reg = <0xc000000 0x1000>;
+        #address-cells = <1>;
+        #size-cells = <1>;
+        sharp,bbt-len = <1>;
+        sharp,ecc-layout = "akita";
+    };
