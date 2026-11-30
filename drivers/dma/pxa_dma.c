@@ -518,11 +518,7 @@ static bool set_updater_desc(struct pxad_desc_sw *sw_desc,
 	struct pxad_desc_hw *updater;
 	dma_addr_t dma;
 
-	/*
-	 * Need at least 2 data descriptors to chain back to.
-	 * Guard against sg_nents_for_dma() returning 0 or 1 when
-	 * DMA mapping is unavailable (e.g. QEMU emulated HW).
-	 */
+	/* Need at least 2 descriptors: the updater chains back to the previous one */
 	if (sw_desc->nb_desc < 2) {
 		pr_err("pxa_dma: nb_desc=%u < 2, aborting updater\n",
 		       sw_desc->nb_desc);
@@ -536,10 +532,6 @@ static bool set_updater_desc(struct pxad_desc_sw *sw_desc,
 		return false;
 	}
 
-	/*
-	 * hw_desc[nb_desc - 2] must be valid for the chain link.
-	 * If dma_pool_alloc failed for any entry, the chain is broken.
-	 */
 	if (!sw_desc->hw_desc[sw_desc->nb_desc - 2]) {
 		pr_err("pxa_dma: hw_desc[nb_desc-2] is NULL (nb_desc=%u)\n",
 		       sw_desc->nb_desc);
@@ -816,17 +808,6 @@ pxad_alloc_desc(struct pxad_chan *chan, unsigned int nb_hw_desc)
 			sw_desc->hw_desc[i - 1]->ddadr = dma;
 	}
 
-	/* Diagnostic: verify all descriptors are valid after allocation */
-	for (i = 0; i < sw_desc->nb_desc; i++) {
-		if (!sw_desc->hw_desc[i] ||
-		    (unsigned long)sw_desc->hw_desc[i] < PAGE_SIZE) {
-			dev_err(&chan->vc.chan.dev->device,
-				"pxa_dma: DIAG alloc: hw_desc[%d]=%p INVALID (nb_desc=%u)\n",
-				i, sw_desc->hw_desc[i], sw_desc->nb_desc);
-			goto err;
-		}
-	}
-
 	return sw_desc;
 err:
 	pxad_free_desc(&sw_desc->vd);
@@ -1047,11 +1028,7 @@ pxad_prep_slave_sg(struct dma_chan *dchan, struct scatterlist *sgl,
 	dev_dbg(&chan->vc.chan.dev->device,
 		"%s(): dir=%d flags=%lx\n", __func__, dir, flags);
 
-	/*
-	 * First pass: count actual HW descriptors needed from the current
-	 * DMA mapping. This must be done in the same context as population
-	 * to avoid races with concurrent DMA unmapping/remapping.
-	 */
+	/* Count the descriptors needed from the current DMA mapping */
 	nb_desc = 0;
 	for_each_sg(sgl, sg, sg_len, i) {
 		size_t avail = sg_dma_len(sg);
@@ -1060,7 +1037,6 @@ pxad_prep_slave_sg(struct dma_chan *dchan, struct scatterlist *sgl,
 		nb_desc += DIV_ROUND_UP(avail, PDMA_MAX_DESC_BYTES);
 	}
 
-	/* If no valid DMA entries, fail early rather than crash */
 	if (nb_desc == 0) {
 		dev_err(&chan->vc.chan.dev->device,
 			"%s(): no DMA-capable entries, aborting\n", __func__);
