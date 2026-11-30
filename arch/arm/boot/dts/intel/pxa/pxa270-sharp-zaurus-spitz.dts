@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Device Tree for the Sharp Zaurus SL-C3000 (Spitz)
+ *
+ * Differs from the SL-C3100/C3200 (pxa270-sharp-zaurus-borzoi.dts) only in
+ * the NAND flash settings.
+ */
+
+/dts-v1/;
+#include "pxa270-sharp-zaurus-spitz.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-C3000";
+	compatible = "sharp,spitz", "marvell,pxa270";
+};
+
+/* Two-byte bad block marker at OOB[4], default OOB layout */
+&nand {
+	sharp,bbt-len = <2>;
+	status = "okay";
+};

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Device Tree for the Sharp Zaurus SL-C1000 (Akita)
+ *
+ * Differences from the Spitz: no internal hard disk (one CF slot) and a
+ * different SCOOP assignment.
+ */
+
+/dts-v1/;
+#include "pxa270-sharp-zaurus-common.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-C1000";
+	compatible = "sharp,akita", "sharp,spitz", "marvell,pxa270";
+};
+
+&pcmcia {
+	sharp,scoop = <&scoop1>;
+	status = "okay";
+};
+
+&nand {
+	sharp,bbt-len = <1>;
+	sharp,ecc-layout = "akita";
+	status = "okay";
+};
