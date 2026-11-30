@@ -91,7 +91,7 @@ struct pxad_desc_sw {
 	bool			cyclic;
 	struct dma_pool		*desc_pool;	/* Channel's used allocator */
 
-	struct pxad_desc_hw	*hw_desc[] __counted_by(nb_desc);
+	struct pxad_desc_hw	*hw_desc[];
 						/* DMA coherent descriptors */
 };
 
@@ -512,12 +512,41 @@ static void pxad_launch_chan(struct pxad_chan *chan,
 	wake_up(&chan->wq_state);
 }
 
-static void set_updater_desc(struct pxad_desc_sw *sw_desc,
+static bool set_updater_desc(struct pxad_desc_sw *sw_desc,
 			     unsigned long flags)
 {
-	struct pxad_desc_hw *updater =
-		sw_desc->hw_desc[sw_desc->nb_desc - 1];
-	dma_addr_t dma = sw_desc->hw_desc[sw_desc->nb_desc - 2]->ddadr;
+	struct pxad_desc_hw *updater;
+	dma_addr_t dma;
+
+	/*
+	 * Need at least 2 data descriptors to chain back to.
+	 * Guard against sg_nents_for_dma() returning 0 or 1 when
+	 * DMA mapping is unavailable (e.g. QEMU emulated HW).
+	 */
+	if (sw_desc->nb_desc < 2) {
+		pr_err("pxa_dma: nb_desc=%u < 2, aborting updater\n",
+		       sw_desc->nb_desc);
+		return false;
+	}
+
+	updater = sw_desc->hw_desc[sw_desc->nb_desc - 1];
+	if (!updater) {
+		pr_err("pxa_dma: hw_desc[nb_desc-1] is NULL (nb_desc=%u)\n",
+		       sw_desc->nb_desc);
+		return false;
+	}
+
+	/*
+	 * hw_desc[nb_desc - 2] must be valid for the chain link.
+	 * If dma_pool_alloc failed for any entry, the chain is broken.
+	 */
+	if (!sw_desc->hw_desc[sw_desc->nb_desc - 2]) {
+		pr_err("pxa_dma: hw_desc[nb_desc-2] is NULL (nb_desc=%u)\n",
+		       sw_desc->nb_desc);
+		return false;
+	}
+
+	dma = sw_desc->hw_desc[sw_desc->nb_desc - 2]->ddadr;
 
 	updater->ddadr = DDADR_STOP;
 	updater->dsadr = dma;
@@ -528,13 +557,20 @@ static void set_updater_desc(struct pxad_desc_sw *sw_desc,
 		updater->dcmd |= PXA_DCMD_ENDIRQEN;
 	if (sw_desc->cyclic)
 		sw_desc->hw_desc[sw_desc->nb_desc - 2]->ddadr = sw_desc->first;
+	return true;
 }
 
 static bool is_desc_completed(struct virt_dma_desc *vd)
 {
 	struct pxad_desc_sw *sw_desc = to_pxad_sw_desc(vd);
-	struct pxad_desc_hw *updater =
-		sw_desc->hw_desc[sw_desc->nb_desc - 1];
+	struct pxad_desc_hw *updater;
+
+	if (!sw_desc || sw_desc->nb_desc < 1)
+		return true;
+
+	updater = sw_desc->hw_desc[sw_desc->nb_desc - 1];
+	if (!updater || (unsigned long)updater < PAGE_SIZE)
+		return true;
 
 	return updater->dtadr != (updater->dsadr + 8);
 }
@@ -544,10 +580,21 @@ static void pxad_desc_chain(struct virt_dma_desc *vd1,
 {
 	struct pxad_desc_sw *desc1 = to_pxad_sw_desc(vd1);
 	struct pxad_desc_sw *desc2 = to_pxad_sw_desc(vd2);
+	struct pxad_desc_hw *last;
 	dma_addr_t dma_to_chain;
 
+	if (!desc1 || !desc2 || desc1->nb_desc < 1)
+		return;
+
+	last = desc1->hw_desc[desc1->nb_desc - 1];
+	if (!last || (unsigned long)last < PAGE_SIZE) {
+		pr_err("pxa_dma: desc_chain: last hw_desc invalid (%p)\n",
+		       last);
+		return;
+	}
+
 	dma_to_chain = desc2->first;
-	desc1->hw_desc[desc1->nb_desc - 1]->ddadr = dma_to_chain;
+	last->ddadr = dma_to_chain;
 }
 
 static bool pxad_try_hotchain(struct virt_dma_chan *vc,
@@ -721,8 +768,13 @@ static void pxad_free_desc(struct virt_dma_desc *vd)
 	dma_addr_t dma;
 	struct pxad_desc_sw *sw_desc = to_pxad_sw_desc(vd);
 
+	if (!sw_desc || sw_desc->nb_desc == 0)
+		return;
+
 	for (i = sw_desc->nb_desc - 1; i >= 0; i--) {
-		if (i > 0)
+		if (!sw_desc->hw_desc[i])
+			continue;
+		if (i > 0 && sw_desc->hw_desc[i - 1])
 			dma = sw_desc->hw_desc[i - 1]->ddadr;
 		else
 			dma = sw_desc->first;
@@ -764,6 +816,17 @@ pxad_alloc_desc(struct pxad_chan *chan, unsigned int nb_hw_desc)
 			sw_desc->hw_desc[i - 1]->ddadr = dma;
 	}
 
+	/* Diagnostic: verify all descriptors are valid after allocation */
+	for (i = 0; i < sw_desc->nb_desc; i++) {
+		if (!sw_desc->hw_desc[i] ||
+		    (unsigned long)sw_desc->hw_desc[i] < PAGE_SIZE) {
+			dev_err(&chan->vc.chan.dev->device,
+				"pxa_dma: DIAG alloc: hw_desc[%d]=%p INVALID (nb_desc=%u)\n",
+				i, sw_desc->hw_desc[i], sw_desc->nb_desc);
+			goto err;
+		}
+	}
+
 	return sw_desc;
 err:
 	pxad_free_desc(&sw_desc->vd);
@@ -779,7 +842,11 @@ static dma_cookie_t pxad_tx_submit(struct dma_async_tx_descriptor *tx)
 	dma_cookie_t cookie;
 	unsigned long flags;
 
-	set_updater_desc(to_pxad_sw_desc(vd), tx->flags);
+	if (!set_updater_desc(to_pxad_sw_desc(vd), tx->flags)) {
+		dev_err(&chan->vc.chan.dev->device,
+			"pxa_dma: tx_submit: broken desc chain, aborting\n");
+		return -1;
+	}
 
 	spin_lock_irqsave(&vc->lock, flags);
 	cookie = dma_cookie_assign(tx);
@@ -952,7 +1019,10 @@ pxad_prep_memcpy(struct dma_chan *dchan,
 		dma_src += copy;
 		dma_dst += copy;
 	} while (len);
-	set_updater_desc(sw_desc, flags);
+	if (!set_updater_desc(sw_desc, flags)) {
+		pxad_free_desc(&sw_desc->vd);
+		return NULL;
+	}
 
 	return pxad_tx_prep(&chan->vc, &sw_desc->vd, flags);
 }
@@ -977,7 +1047,25 @@ pxad_prep_slave_sg(struct dma_chan *dchan, struct scatterlist *sgl,
 	dev_dbg(&chan->vc.chan.dev->device,
 		"%s(): dir=%d flags=%lx\n", __func__, dir, flags);
 
-	nb_desc = sg_nents_for_dma(sgl, sg_len, PDMA_MAX_DESC_BYTES);
+	/*
+	 * First pass: count actual HW descriptors needed from the current
+	 * DMA mapping. This must be done in the same context as population
+	 * to avoid races with concurrent DMA unmapping/remapping.
+	 */
+	nb_desc = 0;
+	for_each_sg(sgl, sg, sg_len, i) {
+		size_t avail = sg_dma_len(sg);
+		if (avail == 0)
+			continue;
+		nb_desc += DIV_ROUND_UP(avail, PDMA_MAX_DESC_BYTES);
+	}
+
+	/* If no valid DMA entries, fail early rather than crash */
+	if (nb_desc == 0) {
+		dev_err(&chan->vc.chan.dev->device,
+			"%s(): no DMA-capable entries, aborting\n", __func__);
+		return NULL;
+	}
 	sw_desc = pxad_alloc_desc(chan, nb_desc + 1);
 	if (!sw_desc)
 		return NULL;
@@ -1001,7 +1089,10 @@ pxad_prep_slave_sg(struct dma_chan *dchan, struct scatterlist *sgl,
 			avail -= len;
 		} while (avail);
 	}
-	set_updater_desc(sw_desc, flags);
+	if (!set_updater_desc(sw_desc, flags)) {
+		pxad_free_desc(&sw_desc->vd);
+		return NULL;
+	}
 
 	return pxad_tx_prep(&chan->vc, &sw_desc->vd, flags);
 }
@@ -1054,7 +1145,10 @@ pxad_prep_dma_cyclic(struct dma_chan *dchan,
 		dma += period_len;
 		len -= period_len;
 	} while (len);
-	set_updater_desc(sw_desc, flags);
+	if (!set_updater_desc(sw_desc, flags)) {
+		pxad_free_desc(&sw_desc->vd);
+		return NULL;
+	}
 
 	return pxad_tx_prep(&chan->vc, &sw_desc->vd, flags);
 }

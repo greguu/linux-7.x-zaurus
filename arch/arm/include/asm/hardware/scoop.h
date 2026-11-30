@@ -37,6 +37,7 @@
 #define SCOOP_GPCR_PA11	(1 << 1)
 
 struct scoop_config {
+	unsigned short cpr;
 	unsigned short io_out;
 	unsigned short io_dir;
 	unsigned short suspend_clr;

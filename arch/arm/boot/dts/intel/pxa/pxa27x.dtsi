@@ -8,6 +8,12 @@
 	compatible = "marvell,pxa27x";
 
 	pxabus {
+		clks: clock-controller@41300000 {
+			compatible = "marvell,pxa270-clocks";
+			reg = <0x41300000 0x100>;
+			#clock-cells = <1>;
+		};
+
 		pdma: dma-controller@40000000 {
 			compatible = "marvell,pdma-1.0";
 			reg = <0x40000000 0x10000>;
@@ -35,7 +41,13 @@
 		gpio: gpio@40e00000 {
 			compatible = "intel,pxa27x-gpio";
 			gpio-ranges = <&pinctrl 0 0 128>;
-			clocks = <&clks CLK_NONE>;
+			reg = <0x40e00000 0xb0>; /* Limits range to avoid pinctrl conflict */
+			clocks = <&clks CLK_GPIO>; /* Dont use CLK_NONE */
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			gpio-ranges = <&pinctrl 0 0 128>;
 		};
 
 		usb0: usb@4c000000 {
@@ -49,7 +61,7 @@
 		pwm0: pwm@40b00000 {
 			compatible = "marvell,pxa270-pwm", "marvell,pxa250-pwm";
 			reg = <0x40b00000 0x10>;
-			#pwm-cells = <1>;
+			#pwm-cells = <2>;
 			clocks = <&clks CLK_PWM0>;
 		};
 
@@ -119,22 +131,6 @@
 
 		rtc@40900000 {
 			clocks = <&clks CLK_OSC32k768>;
-		};
-	};
-
-	clocks {
-	       /*
-		* The muxing of external clocks/internal dividers for osc* clock
-		* sources has been hidden under the carpet by now.
-		*/
-		#address-cells = <1>;
-		#size-cells = <1>;
-		ranges;
-
-		clks: pxa2xx_clks@41300004 {
-			compatible = "marvell,pxa270-clocks";
-			#clock-cells = <1>;
-			status = "okay";
 		};
 	};
 

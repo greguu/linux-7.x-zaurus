@@ -67,11 +67,19 @@ struct pxa_pinctrl {
 	unsigned			nfuncs;
 	struct pinfunction		*functions;
 	char				*name;
+	int				(*dt_node_to_map)(struct pinctrl_dev *pctldev,
+						    struct device_node *np,
+						    struct pinctrl_map **map,
+						    unsigned *num_maps);
 };
 
 int pxa2xx_pinctrl_init(struct platform_device *pdev,
 			const struct pxa_desc_pin *ppins, int npins,
 			void __iomem *base_gafr[], void __iomem *base_gpdr[],
-			void __iomem *base_gpsr[]);
+			void __iomem *base_gpsr[],
+			int (*dt_node_to_map)(struct pinctrl_dev *,
+					      struct device_node *,
+					      struct pinctrl_map **,
+					      unsigned *));
 
 #endif /* __PINCTRL_PXA_H */

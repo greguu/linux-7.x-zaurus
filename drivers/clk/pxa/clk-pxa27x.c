@@ -11,6 +11,7 @@
 #include <linux/clk.h>
 #include <linux/clkdev.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/soc/pxa/smemc.h>
 #include <linux/clk/pxa.h>
 
@@ -78,10 +79,13 @@ unsigned int pxa27x_get_clk_frequency_khz(int info)
 	unsigned long clks[5];
 	int i;
 
+	/* PXA270 default rates, used when a clock lookup fails */
+	unsigned long fallbacks[] = { 13000000, 208000000, 416000000, 104000000, 208000000 };
+
 	for (i = 0; i < 5; i++) {
 		clk = clk_get(NULL, get_freq_khz[i]);
-		if (IS_ERR(clk)) {
-			clks[i] = 0;
+		if (IS_ERR_OR_NULL(clk)) {
+			clks[i] = fallbacks[i];
 		} else {
 			clks[i] = clk_get_rate(clk);
 			clk_put(clk);
@@ -478,7 +482,28 @@ int __init pxa27x_clocks_init(void __iomem *regs)
 
 static void __init pxa27x_dt_clocks_init(struct device_node *np)
 {
-	pxa27x_clocks_init(ioremap(0x41300000ul, 0x10));
-	clk_pxa_dt_common_init(np);
+	void __iomem *regs;
+	struct clk *c;
+
+	regs = of_iomap(np, 0);
+	if (!regs) {
+		pr_warn("pxa27x-clk: DT map failed, forcing fallback 0x41300000\n");
+		regs = ioremap(0x41300000, 0x100);
+	}
+
+	if (regs) {
+		pxa27x_clocks_init(regs);
+		clk_pxa_dt_common_init(np);
+
+		/* Alias the lookup names that consumers use without a clock phandle */
+		const char *clks_to_alias[] = { "core", "run", "cpll", "memory", "system_bus", "UARTCLK" };
+		for (int i = 0; i < 6; i++) {
+			c = clk_get_sys(NULL, clks_to_alias[i]);
+			if (!IS_ERR_OR_NULL(c)) {
+				clkdev_create(c, clks_to_alias[i], NULL);
+				clk_put(c);
+			}
+		}
+	}
 }
 CLK_OF_DECLARE(pxa_clks, "marvell,pxa270-clocks", pxa27x_dt_clocks_init);
