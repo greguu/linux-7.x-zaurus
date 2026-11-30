@@ -17,6 +17,7 @@
 #include <asm/mach/sharpsl_param.h>
 
 #include "generic.h"
+#include "mfp-pxa27x.h"
 #include "reset.h"
 #include "smemc.h"
 #include "spitz.h"
@@ -114,6 +115,47 @@ static int __init spitz_sharpsl_param_init(void)
 	return 0;
 }
 early_initcall(spitz_sharpsl_param_init);
+
+/*
+ * The PC Card control signals (nPOE, nPWE, nPIOR/W, nPCE1/2, nPREG, nPWAIT,
+ * nPIOIS16, PSKTSEL) and the static chip selects (nCS_2 SD, nCS_3 NAND, nCS_4
+ * CF) are multiplexed pins that default to plain GPIO. Without this setup the
+ * PXA drives nothing onto the slot: the card is powered but never decodes and
+ * its memory windows read a stuck 0x88. The pinctrl nodes of the device tree
+ * only mux the LCD and MMC pins.
+ */
+static unsigned long spitz_cf_mfp_config[] __initdata = {
+	GPIO78_nCS_2,
+	GPIO79_nCS_3,
+	GPIO80_nCS_4,
+
+	GPIO48_nPOE,
+	GPIO49_nPWE,
+	GPIO50_nPIOR,
+	GPIO51_nPIOW,
+	GPIO85_nPCE_1,
+	GPIO54_nPCE_2,
+	GPIO55_nPREG,
+	GPIO56_nPWAIT,
+	GPIO57_nIOIS16,
+	GPIO104_PSKTSEL,
+
+	GPIO94_GPIO,	/* CF_CD */
+	GPIO105_GPIO,	/* CF_IRQ, socket 0 */
+	GPIO106_GPIO,	/* CF2_IRQ, socket 1 */
+};
+
+/*
+ * Run at arch_initcall: pxa2xx_mfp_config() skips pins until the postcore
+ * pxa2xx_mfp_init() has marked them valid, and the PCMCIA probe needs the
+ * pins before the first card insert.
+ */
+static int __init spitz_cf_slot_init(void)
+{
+	pxa2xx_mfp_config(ARRAY_AND_SIZE(spitz_cf_mfp_config));
+	return 0;
+}
+arch_initcall(spitz_cf_slot_init);
 
 module_platform_driver(spitz_driver);
 
