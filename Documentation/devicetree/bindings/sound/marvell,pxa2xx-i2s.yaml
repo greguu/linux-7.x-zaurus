@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/marvell,pxa2xx-i2s.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Marvell PXA2xx I2S controller
+
+maintainers:
+  - greguu <greguu@null.net>
+
+properties:
+  compatible:
+    const: marvell,pxa2xx-i2s
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: I2SCLK
+
+  dmas:
+    maxItems: 2
+
+  dma-names:
+    items:
+      - const: rx
+      - const: tx
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/pxa-clock.h>
+
+    i2s@40400000 {
+        compatible = "marvell,pxa2xx-i2s";
+        reg = <0x40400000 0x84>;
+        interrupts = <13>;
+        clocks = <&clks CLK_I2S>;
+        clock-names = "I2SCLK";
+        dmas = <&pdma 2 3>, <&pdma 3 3>;
+        dma-names = "rx", "tx";
+    };

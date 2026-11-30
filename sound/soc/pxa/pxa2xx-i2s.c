@@ -14,6 +14,7 @@
 #include <linux/clk.h>
 #include <linux/platform_device.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <sound/core.h>
 #include <sound/pcm.h>
 #include <sound/initval.h>
@@ -383,11 +384,18 @@ static int pxa2xx_i2s_drv_probe(struct platform_device *pdev)
 					       &pxa_i2s_dai, 1);
 }
 
+static const struct of_device_id pxa2xx_i2s_of_match[] = {
+	{ .compatible = "marvell,pxa2xx-i2s" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, pxa2xx_i2s_of_match);
+
 static struct platform_driver pxa2xx_i2s_driver = {
 	.probe = pxa2xx_i2s_drv_probe,
 
 	.driver = {
 		.name = "pxa2xx-i2s",
+		.of_match_table = pxa2xx_i2s_of_match,
 	},
 };
 
