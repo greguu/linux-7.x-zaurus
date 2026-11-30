@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Device Tree for the Sharp Zaurus SL-C3100 (Borzoi) and SL-C3200 (Terrier)
+ *
+ * Same board as the SL-C3000 (pxa270-sharp-zaurus-spitz.dtsi) with a 128 MiB
+ * Samsung NAND flash that uses the factory "akita" OOB layout.
+ */
+
+/dts-v1/;
+#include "pxa270-sharp-zaurus-spitz.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-C3100/C3200";
+	compatible = "sharp,borzoi", "sharp,spitz", "marvell,pxa270";
+};
+
+/* One-byte bad block marker at OOB[4], scattered OOB layout */
+&nand {
+	sharp,bbt-len = <1>;
+	sharp,ecc-layout = "akita";
+	status = "okay";
+};
