@@ -18,6 +18,8 @@ Optional properties:
  - "marvell,no-oc-protection" - disable over-current protection.
  - "marvell,oc-mode-perport" - enable per-port over-current protection.
  - "marvell,power_on_delay" Power On to Power Good time - in ms.
+ - "marvell,up2ocr-host" - set the port 2 transceiver (UP2OCR) to host mode at
+   start, for boards where port 2 is shared with the device controller.
 
 Example:
 
