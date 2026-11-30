@@ -858,6 +858,13 @@ int soc_pcmcia_add_one(struct soc_pcmcia_socket *skt)
 	if (ret)
 		goto out_err_7;
 
+	/*
+	 * Start the status poll timer. A card that is already seated at boot
+	 * produces no edge on a card detect line, so on a socket without a
+	 * detect interrupt only the poll can report the insertion.
+	 */
+	add_timer(&skt->poll_timer);
+
 	ret = device_create_file(&skt->socket.dev, &dev_attr_status);
 	if (ret)
 		goto out_err_8;
