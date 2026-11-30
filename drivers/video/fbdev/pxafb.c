@@ -572,29 +572,11 @@ static int pxafb_pan_display(struct fb_var_screeninfo *var,
 static int pxafb_blank(int blank, struct fb_info *info)
 {
 	struct pxafb_info *fbi = container_of(info, struct pxafb_info, fb);
-	int i;
 
-	switch (blank) {
-	case FB_BLANK_POWERDOWN:
-	case FB_BLANK_VSYNC_SUSPEND:
-	case FB_BLANK_HSYNC_SUSPEND:
-	case FB_BLANK_NORMAL:
-		if (fbi->fb.fix.visual == FB_VISUAL_PSEUDOCOLOR ||
-		    fbi->fb.fix.visual == FB_VISUAL_STATIC_PSEUDOCOLOR)
-			for (i = 0; i < fbi->palette_size; i++)
-				pxafb_setpalettereg(i, 0, 0, 0, 0, info);
-
-		pxafb_schedule_work(fbi, C_DISABLE);
-		/* TODO if (pxafb_blank_helper) pxafb_blank_helper(blank); */
-		break;
-
-	case FB_BLANK_UNBLANK:
-		/* TODO if (pxafb_blank_helper) pxafb_blank_helper(blank); */
-		if (fbi->fb.fix.visual == FB_VISUAL_PSEUDOCOLOR ||
-		    fbi->fb.fix.visual == FB_VISUAL_STATIC_PSEUDOCOLOR)
-			fb_set_cmap(&fbi->fb.cmap, info);
+	/* Only unblank is acted on; blanking leaves the controller running. */
+	if (blank == FB_BLANK_UNBLANK)
 		pxafb_schedule_work(fbi, C_ENABLE);
-	}
+
 	return 0;
 }
 
@@ -1460,8 +1442,6 @@ static void pxafb_enable_controller(struct pxafb_info *fbi)
 
 static void pxafb_disable_controller(struct pxafb_info *fbi)
 {
-	uint32_t lccr0;
-
 #ifdef CONFIG_FB_PXA_SMARTPANEL
 	if (fbi->lccr0 & LCCR0_LCDT) {
 		wait_for_completion_timeout(&fbi->refresh_done,
@@ -1470,16 +1450,10 @@ static void pxafb_disable_controller(struct pxafb_info *fbi)
 	}
 #endif
 
-	/* Clear LCD Status Register */
-	lcd_writel(fbi, LCSR, 0xffffffff);
-
-	lccr0 = lcd_readl(fbi, LCCR0) & ~LCCR0_LDM;
-	lcd_writel(fbi, LCCR0, lccr0);
-	lcd_writel(fbi, LCCR0, lccr0 | LCCR0_DIS);
-
-	wait_for_completion_timeout(&fbi->disable_done, msecs_to_jiffies(200));
-
-	/* disable LCD controller clock */
+	/*
+	 * Drop the gate clock: S2RAM clears CKEN, and the gate bit is only
+	 * written again on the 0->1 enable transition at resume.
+	 */
 	clk_disable_unprepare(fbi->clk);
 }
 
