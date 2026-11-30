@@ -155,7 +155,7 @@ static void pxamci_disable_irq(struct pxamci_host *host, unsigned int mask)
 
 static void pxamci_dma_irq(void *param);
 
-static void pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
+static int pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
 {
 	struct dma_async_tx_descriptor *tx;
 	enum dma_transfer_direction direction;
@@ -167,14 +167,6 @@ static void pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
 	int ret;
 
 	host->data = data;
-
-	writel(nob, host->base + MMC_NOB);
-	writel(data->blksz, host->base + MMC_BLKLEN);
-
-	clks = (unsigned long long)data->timeout_ns * host->clkrate;
-	do_div(clks, 1000000000UL);
-	timeout = (unsigned int)clks + (data->timeout_clks << host->clkrt);
-	writel((timeout + 255) / 256, host->base + MMC_RDTO);
 
 	memset(&config, 0, sizeof(config));
 	config.src_addr_width = DMA_SLAVE_BUSWIDTH_1_BYTE;
@@ -199,7 +191,7 @@ static void pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
 	ret = dmaengine_slave_config(chan, &config);
 	if (ret < 0) {
 		dev_err(mmc_dev(host->mmc), "dma slave config failed\n");
-		return;
+		return ret;
 	}
 
 	host->dma_len = dma_map_sg(chan->device->dev, data->sg, data->sg_len,
@@ -209,7 +201,9 @@ static void pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
 				     DMA_PREP_INTERRUPT);
 	if (!tx) {
 		dev_err(mmc_dev(host->mmc), "prep_slave_sg() failed\n");
-		return;
+		dma_unmap_sg(chan->device->dev, data->sg, data->sg_len,
+			     host->dma_dir);
+		return -EIO;
 	}
 
 	if (!(data->flags & MMC_DATA_READ)) {
@@ -218,6 +212,13 @@ static void pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
 	}
 
 	host->dma_cookie = dmaengine_submit(tx);
+	if (host->dma_cookie < 0) {
+		dev_err(mmc_dev(host->mmc), "dmaengine_submit() failed: %ld\n",
+			(long)host->dma_cookie);
+		dma_unmap_sg(chan->device->dev, data->sg, data->sg_len,
+			     host->dma_dir);
+		return (int)host->dma_cookie;
+	}
 
 	/*
 	 * workaround for erratum #91:
@@ -227,6 +228,17 @@ static void pxamci_setup_data(struct pxamci_host *host, struct mmc_data *data)
 	 */
 	if (!cpu_is_pxa27x() || data->flags & MMC_DATA_READ)
 		dma_async_issue_pending(chan);
+
+	/* The data registers are programmed once the DMA is set up */
+	writel(nob, host->base + MMC_NOB);
+	writel(data->blksz, host->base + MMC_BLKLEN);
+
+	clks = (unsigned long long)data->timeout_ns * host->clkrate;
+	do_div(clks, 1000000000UL);
+	timeout = (unsigned int)clks + (data->timeout_clks << host->clkrt);
+	writel((timeout + 255) / 256, host->base + MMC_RDTO);
+
+	return 0;
 }
 
 static void pxamci_start_cmd(struct pxamci_host *host, struct mmc_command *cmd, unsigned int cmdat)
@@ -400,6 +412,7 @@ static void pxamci_request(struct mmc_host *mmc, struct mmc_request *mrq)
 {
 	struct pxamci_host *host = mmc_priv(mmc);
 	unsigned int cmdat;
+	int ret;
 
 	WARN_ON(host->mrq != NULL);
 
@@ -411,7 +424,13 @@ static void pxamci_request(struct mmc_host *mmc, struct mmc_request *mrq)
 	host->cmdat &= ~CMDAT_INIT;
 
 	if (mrq->data) {
-		pxamci_setup_data(host, mrq->data);
+		ret = pxamci_setup_data(host, mrq->data);
+		if (ret) {
+			mrq->cmd->error = ret;
+			mrq->data->error = ret;
+			pxamci_finish_request(host, mrq);
+			return;
+		}
 
 		cmdat &= ~CMDAT_BUSY;
 		cmdat |= CMDAT_DATAEN | CMDAT_DMAEN;
@@ -656,6 +675,11 @@ static int pxamci_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(host->clk),
 					"Failed to acquire clock\n");
 
+	/* The MMC unit is clock gated: enable it before the first register access */
+	ret = clk_prepare_enable(host->clk);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to enable clock\n");
+
 	host->clkrate = clk_get_rate(host->clk);
 
 	/*
@@ -781,7 +805,7 @@ static struct platform_driver pxamci_driver = {
 	.remove		= pxamci_remove,
 	.driver		= {
 		.name	= DRIVER_NAME,
-		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
 		.of_match_table = of_match_ptr(pxa_mmc_dt_ids),
 	},
 };
