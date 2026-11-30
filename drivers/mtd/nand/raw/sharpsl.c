@@ -16,10 +16,13 @@
 #include <linux/interrupt.h>
 #include <linux/platform_device.h>
 #include <linux/io.h>
+#include <linux/of.h>
+#include <linux/string.h>
 
 struct sharpsl_nand {
 	struct nand_controller	controller;
 	struct nand_chip	chip;
+	struct nand_bbt_descr	bbt;
 
 	void __iomem		*io;
 };
@@ -95,6 +98,67 @@ static int sharpsl_nand_calculate_ecc(struct nand_chip *chip,
 	return readb(sharpsl->io + ECCCNTR) != 0;
 }
 
+/*
+ * Factory OOB layout of the SL-C1000 (Akita) and SL-C3100 (Borzoi): per
+ * 16 OOB bytes, 1 ECC byte at +5, 3 at +1 and 2 at +6. OOB[8..16] is free
+ * (FTL logical block number); the bad block marker is at OOB[4].
+ */
+static int sharpsl_nand_akita_ecc(struct mtd_info *mtd, int section,
+				  struct mtd_oob_region *oobregion)
+{
+	if (section > 12)
+		return -ERANGE;
+
+	switch (section % 3) {
+	case 0:
+		oobregion->offset = 5;
+		oobregion->length = 1;
+		break;
+
+	case 1:
+		oobregion->offset = 1;
+		oobregion->length = 3;
+		break;
+
+	case 2:
+		oobregion->offset = 6;
+		oobregion->length = 2;
+		break;
+	}
+
+	oobregion->offset += (section / 3) * 16;
+
+	return 0;
+}
+
+static int sharpsl_nand_akita_free(struct mtd_info *mtd, int section,
+				   struct mtd_oob_region *oobregion)
+{
+	if (section)
+		return -ERANGE;
+
+	oobregion->offset = 8;
+	oobregion->length = 9;
+
+	return 0;
+}
+
+static const struct mtd_ooblayout_ops sharpsl_nand_akita_ooblayout = {
+	.ecc = sharpsl_nand_akita_ecc,
+	.free = sharpsl_nand_akita_free,
+};
+
+/* Sharp bad block marker pattern */
+static uint8_t sharpsl_scan_ff_pattern[] = { 0xff, 0xff };
+
+/* Partition parsers, in the order they are tried */
+static const char * const sharpsl_part_probes[] = {
+	"cmdlinepart",
+	"ofpart",
+	"sharpslpart",
+	NULL,
+};
+
 static int sharpsl_attach_chip(struct nand_chip *chip)
 {
 	if (chip->ecc.engine_type != NAND_ECC_ENGINE_TYPE_ON_HOST)
@@ -125,8 +189,16 @@ static int sharpsl_nand_probe(struct platform_device *pdev)
 	int err = 0;
 	struct sharpsl_nand *sharpsl;
 	struct sharpsl_nand_platform_data *data = dev_get_platdata(&pdev->dev);
+	struct device_node *np = pdev->dev.of_node;
+	const struct mtd_ooblayout_ops *ooblayout;
+	struct nand_bbt_descr *badblock_pattern;
+	const char * const *part_parsers;
+	struct mtd_partition *partitions = NULL;
+	int nr_partitions = 0;
+	const char *layout;
+	u32 bbt_len = 2;
 
-	if (!data) {
+	if (!data && !np) {
 		dev_err(&pdev->dev, "no platform data!\n");
 		return -EINVAL;
 	}
@@ -161,7 +233,36 @@ static int sharpsl_nand_probe(struct platform_device *pdev)
 	/* Link the private data with the MTD structure */
 	mtd = nand_to_mtd(this);
 	mtd->dev.parent = &pdev->dev;
-	mtd_set_ooblayout(mtd, data->ecc_layout);
+
+	if (data) {
+		ooblayout = data->ecc_layout;
+		badblock_pattern = data->badblock_pattern;
+		part_parsers = data->part_parsers;
+		partitions = data->partitions;
+		nr_partitions = data->nr_partitions;
+	} else {
+		/*
+		 * Device tree: the bad block marker length and the OOB layout
+		 * come from properties. Without "akita" the layout stays NULL
+		 * and the core picks its default by OOB size.
+		 */
+		of_property_read_u32(np, "sharp,bbt-len", &bbt_len);
+		sharpsl->bbt.offs = 4;
+		sharpsl->bbt.len = bbt_len;
+		sharpsl->bbt.pattern = sharpsl_scan_ff_pattern;
+		badblock_pattern = &sharpsl->bbt;
+
+		ooblayout = NULL;
+		if (!of_property_read_string(np, "sharp,ecc-layout", &layout) &&
+		    !strcmp(layout, "akita"))
+			ooblayout = &sharpsl_nand_akita_ooblayout;
+
+		part_parsers = sharpsl_part_probes;
+	}
+
+	mtd_set_ooblayout(mtd, ooblayout);
+	/* There is no flash node for nand_dt_init() to read this from */
+	this->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
 
 	platform_set_drvdata(pdev, sharpsl);
 
@@ -178,7 +279,7 @@ static int sharpsl_nand_probe(struct platform_device *pdev)
 	this->legacy.dev_ready = sharpsl_nand_dev_ready;
 	/* 15 us command delay time */
 	this->legacy.chip_delay = 15;
-	this->badblock_pattern = data->badblock_pattern;
+	this->badblock_pattern = badblock_pattern;
 
 	/* Scan to find existence of the device */
 	err = nand_scan(this, 1);
@@ -188,8 +289,8 @@ static int sharpsl_nand_probe(struct platform_device *pdev)
 	/* Register the partitions */
 	mtd->name = "sharpsl-nand";
 
-	err = mtd_device_parse_register(mtd, data->part_parsers, NULL,
-					data->partitions, data->nr_partitions);
+	err = mtd_device_parse_register(mtd, part_parsers, NULL,
+					partitions, nr_partitions);
 	if (err)
 		goto err_add;
 
@@ -229,9 +330,16 @@ static void sharpsl_nand_remove(struct platform_device *pdev)
 	kfree(sharpsl);
 }
 
+static const struct of_device_id sharpsl_nand_of_match[] = {
+	{ .compatible = "sharp,sharpsl-nand", },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sharpsl_nand_of_match);
+
 static struct platform_driver sharpsl_nand_driver = {
 	.driver = {
 		.name	= "sharpsl-nand",
+		.of_match_table = sharpsl_nand_of_match,
 	},
 	.probe		= sharpsl_nand_probe,
 	.remove		= sharpsl_nand_remove,
