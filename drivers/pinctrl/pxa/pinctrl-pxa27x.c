@@ -7,8 +7,12 @@
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/pinctrl/pinctrl.h>
+#include <linux/pinctrl/pinconf-generic.h>
+#include <linux/slab.h>
 
+#include "../pinctrl-utils.h"
 #include "pinctrl-pxa2xx.h"
 
 static const struct pxa_desc_pin pxa27x_pins[] = {
@@ -501,6 +505,323 @@ static const struct pxa_desc_pin pxa27x_pins[] = {
 		     PXA_FUNCTION(1, 2, "USBHPEN<2>")),
 };
 
+/*
+ * The pxa27x_pins[] table only lists pins that have at least one
+ * alternate function (pins 2-8 and 121-127 are omitted), so the table
+ * index does not equal the pin number. DT states name real pin numbers;
+ * resolve a pin number to its table entry.
+ */
+static const struct pxa_desc_pin *
+pxa27x_pin_desc_by_number(struct pxa_pinctrl *pctl, int pin_number)
+{
+	int i;
+
+	for (i = 0; i < pctl->npins; i++)
+		if (pctl->ppins[i].pin.number == pin_number)
+			return pctl->ppins + i;
+	return NULL;
+}
+
+/*
+ * Find the function entry for a pin's alternate function code. Peripheral
+ * signals are host-driven, so prefer the output (dir=1) variant when both
+ * an input and an output entry exist; fall back to any AF match.
+ */
+static struct pxa_desc_function *
+pxa27x_find_function(const struct pxa_desc_pin *p, int func_code)
+{
+	struct pxa_desc_function *df;
+
+	for (df = p->functions; df->name; df++)
+		if ((df->muxval >> 1) == func_code && (df->muxval & 1))
+			return df;
+	for (df = p->functions; df->name; df++)
+		if ((df->muxval >> 1) == func_code)
+			return df;
+	return NULL;
+}
+
+static int pxa27x_parse_pinctrl_single_pins(struct pinctrl_dev *pctldev,
+					    struct device_node *np,
+					    struct pinctrl_map **map,
+					    unsigned int *num_maps)
+{
+	struct pxa_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	int i, nentries, ret;
+	int elem_count;
+	unsigned int reserved_maps = *num_maps;
+
+	/* pinctrl-single,pins format: [offset:16][pin:12][func:4] */
+	elem_count = of_property_count_elems_of_size(np, "pinctrl-single,pins",
+						     sizeof(u32));
+	if (elem_count < 0)
+		return 0;
+
+	for (i = 0; i < elem_count; i++) {
+		u32 val;
+		int pin, func;
+		struct pxa_desc_function *df = NULL;
+		const char *group_name;
+
+		if (of_property_read_u32_index(np, "pinctrl-single,pins", i, &val))
+			continue;
+
+		pin = (val >> 12) & 0xfff;
+		func = (val >> 8) & 0xf;
+
+		if (pin >= pctl->npins)
+			continue;
+
+		/* Match any function with the given AF code */
+		for (df = pctl->ppins[pin].functions; df->name; df++)
+			if ((df->muxval >> 1) == func)
+				break;
+
+		if (df && df->name) {
+			group_name = pctl->ppins[pin].pin.name;
+			ret = pinctrl_utils_reserve_map(pctldev, map,
+							&reserved_maps, num_maps, 1);
+			if (ret)
+				return ret;
+			ret = pinctrl_utils_add_map_mux(pctldev, map,
+							&reserved_maps, num_maps,
+							group_name, df->name);
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+
+static int pxa27x_parse_pinmux(struct pinctrl_dev *pctldev,
+			       struct device_node *np,
+			       struct pinctrl_map **map,
+			       unsigned int *num_maps)
+{
+	struct pxa_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	int i, nentries, ret;
+	int elem_count;
+	unsigned int reserved_maps = *num_maps;
+
+	elem_count = of_property_count_elems_of_size(np, "pinmux",
+						     sizeof(u32));
+	if (elem_count < 0)
+		return 0;
+	nentries = elem_count;
+
+	for (i = 0; i < nentries; i++) {
+		u32 val;
+		int pin, af, dir;
+		struct pxa_desc_function *df = NULL;
+		const char *group_name;
+
+		if (of_property_read_u32_index(np, "pinmux", i, &val))
+			continue;
+
+		/* Format: upper 16 bits = [pin:16], lower = [offset:16] */
+		pin = (val >> 16) & 0x7f;
+		af = (val >> 8) & 0x3f;
+		dir = val & 0x1;
+
+		if (pin >= pctl->npins)
+			continue;
+
+		for (df = pctl->ppins[pin].functions; df->name; df++)
+			if ((df->muxval >> 1) == af && (df->muxval & 0x1) == dir)
+				break;
+
+		if (df && df->name) {
+			group_name = pctl->ppins[pin].pin.name;
+			ret = pinctrl_utils_reserve_map(pctldev, map,
+							&reserved_maps, num_maps, 1);
+			if (ret)
+				return ret;
+			ret = pinctrl_utils_add_map_mux(pctldev, map,
+							&reserved_maps, num_maps,
+							group_name, df->name);
+			if (ret)
+				return ret;
+		}
+	}
+	return 0;
+}
+
+static int pxa27x_parse_state_all(struct pinctrl_dev *pctldev,
+				  struct device_node *np,
+				  struct pinctrl_map **map,
+				  unsigned int *num_maps)
+{
+	struct pxa_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	int ret;
+
+	/* Only parse if this node has the "function" property with
+	 * the special "all" value, indicating all pins share one function */
+	const char *func;
+
+	ret = of_property_read_string(np, "function", &func);
+	if (ret < 0)
+		return 0;
+
+	if (strcmp(func, "all") != 0)
+		return 0;
+
+	return pxa27x_parse_pinmux(pctldev, np, map, num_maps);
+}
+
+/*
+ * Parse custom "pinmux = <pin func>" u32 pairs from DT state nodes.
+ * Format: upper 16 bits = pin number, lower 16 bits = function code.
+ * Matches (df->muxval >> 1) == func_code to find the right function.
+ */
+static int pxa27x_parse_pinmux_state(struct pinctrl_dev *pctldev,
+				     struct device_node *np,
+				     struct pinctrl_map **map,
+				     unsigned int *num_maps)
+{
+	struct pxa_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	struct property *prop;
+	u32 *entries;
+	int i, nentries, ret = 0;
+	unsigned int reserved_maps = *num_maps;
+
+	prop = of_find_property(np, "pinmux", NULL);
+	if (!prop)
+		return 0;
+
+	nentries = prop->length / sizeof(u32);
+	entries = kcalloc(nentries, sizeof(u32), GFP_KERNEL);
+	if (!entries)
+		return -ENOMEM;
+
+	if (of_property_read_u32_array(np, "pinmux", entries, nentries)) {
+		kfree(entries);
+		return 0;
+	}
+
+	for (i = 0; i < nentries && !ret; i++) {
+		u32 val = entries[i];
+		int pin = (val >> 16) & 0xffff;
+		int func_code = val & 0xffff;
+		struct pxa_desc_function *df;
+		const struct pxa_desc_pin *p;
+		const char *group_name;
+
+		p = pxa27x_pin_desc_by_number(pctl, pin);
+		if (!p)
+			continue;
+
+		df = pxa27x_find_function(p, func_code);
+		if (!df)
+			continue;
+
+		group_name = p->pin.name;
+		ret = pinctrl_utils_reserve_map(pctldev, map,
+						&reserved_maps, num_maps, 1);
+		if (!ret)
+			ret = pinctrl_utils_add_map_mux(pctldev, map,
+							&reserved_maps, num_maps,
+							group_name, df->name);
+	}
+
+	kfree(entries);
+	return ret;
+}
+
+static int pxa27x_dt_node_to_map(struct pinctrl_dev *pctldev,
+				 struct device_node *np,
+				 struct pinctrl_map **map,
+				 unsigned *num_maps)
+{
+	struct pxa_pinctrl *pctl = pinctrl_dev_get_drvdata(pctldev);
+	int ret;
+	const char *func;
+	struct property *prop;
+	u32 *pins_data;
+	int i;
+	unsigned int reserved_maps;
+
+	/*
+	 * map/num_maps are out-parameters that the caller does not
+	 * initialise. Start from a clean slate (the same idiom as
+	 * pinconf_generic_dt_node_to_map()) so the first
+	 * pinctrl_utils_reserve_map() does krealloc_array(NULL, ...)
+	 * instead of krealloc on a garbage pointer/size.
+	 */
+	*map = NULL;
+	*num_maps = 0;
+	reserved_maps = 0;
+
+	/* Try standard pins + function first */
+	ret = of_property_read_string(np, "function", &func);
+	if (ret == 0 && func && strcmp(func, "pxa2xx-pins") != 0) {
+		ret = pinconf_generic_dt_node_to_map_all(pctldev, np, map, num_maps);
+		if (ret < 0 && ret != -ENODATA)
+			return ret;
+		/*
+		 * pinconf_generic_dt_node_to_map_all() built *map/*num_maps
+		 * from scratch with its own reserved tracking; re-sync our
+		 * local so the pins path below grows from the current count
+		 * rather than treating the array as empty.
+		 */
+		reserved_maps = *num_maps;
+	}
+
+	/* Try custom pinmux = <pin func> u32 array (LCD state format) */
+	ret = pxa27x_parse_pinmux_state(pctldev, np, map, num_maps);
+	if (ret)
+		return ret;
+
+	/* Try custom pins = <pin func> u32 pairs (MMC state format) */
+	prop = of_find_property(np, "pins", NULL);
+	if (prop) {
+		/* Check if pins is a string array (standard) or u32 array */
+		int elem_size = of_property_count_elems_of_size(np, "pins", sizeof(u32));
+		if (elem_size > 0) {
+			/* u32 array: each element pair is [pin, func] */
+			int count = elem_size / 2;
+			pins_data = kcalloc(count, sizeof(u32) * 2, GFP_KERNEL);
+			if (!pins_data)
+				return -ENOMEM;
+
+			ret = of_property_read_u32_array(np, "pins", pins_data,
+							 count * 2);
+			if (ret == 0) {
+				for (i = 0; i < count; i++) {
+					int pin = pins_data[i * 2];
+					int func_code = pins_data[i * 2 + 1];
+					struct pxa_desc_function *df;
+					const struct pxa_desc_pin *p;
+					const char *group_name;
+
+					p = pxa27x_pin_desc_by_number(pctl, pin);
+					if (!p)
+						continue;
+
+					df = pxa27x_find_function(p, func_code);
+					if (!df)
+						continue;
+
+					group_name = p->pin.name;
+					ret = pinctrl_utils_reserve_map(pctldev, map,
+							&reserved_maps, num_maps, 1);
+					if (ret)
+						break;
+					ret = pinctrl_utils_add_map_mux(pctldev, map,
+							&reserved_maps, num_maps,
+							group_name, df->name);
+					if (ret)
+						break;
+				}
+			}
+			kfree(pins_data);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return 0;
+}
+
 static int pxa27x_pinctrl_probe(struct platform_device *pdev)
 {
 	int i;
@@ -532,7 +853,7 @@ static int pxa27x_pinctrl_probe(struct platform_device *pdev)
 		base_sleep[i] = base_sleep[0] + sizeof(base_af[0]) * i;
 
 	return pxa2xx_pinctrl_init(pdev, pxa27x_pins, ARRAY_SIZE(pxa27x_pins),
-				  base_af, base_dir, base_sleep);
+				  base_af, base_dir, base_sleep, pxa27x_dt_node_to_map);
 }
 
 static const struct of_device_id pxa27x_pinctrl_match[] = {
