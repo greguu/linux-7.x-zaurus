@@ -29,6 +29,7 @@
 #include <linux/types.h>
 #include <linux/bitops.h>
 #include <linux/sizes.h>
+#include <linux/of.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mtd/partitions.h>
 
@@ -372,6 +373,16 @@ static int sharpsl_parse_mtd_partitions(struct mtd_info *master,
 	sharpsl_nand_parts[0].offset = le32_to_cpu(buf[0].start);
 	sharpsl_nand_parts[0].size = le32_to_cpu(buf[0].end) -
 				     le32_to_cpu(buf[0].start);
+
+	/*
+	 * smf is the FTL-managed Sharp firmware area, updated by the Sharp
+	 * recovery tools, not from Linux; keep it read-only unless the NAND
+	 * node has "sharp,smf-writable". /dev/mtd0 is the first MTD device,
+	 * so a stray flash_erase/ubiformat on it would wipe the firmware.
+	 */
+	if (!of_property_read_bool(dev_of_node(master->dev.parent),
+				   "sharp,smf-writable"))
+		sharpsl_nand_parts[0].mask_flags = MTD_WRITEABLE;
 
 	sharpsl_nand_parts[1].name = "root";
 	sharpsl_nand_parts[1].offset = le32_to_cpu(buf[1].start);
