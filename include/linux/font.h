@@ -160,6 +160,8 @@ extern const struct font_desc font_pearl_8x8;
 extern const struct font_desc font_sun_12x22;
 extern const struct font_desc font_sun_8x16;
 extern const struct font_desc font_ter_10x18;
+extern const struct font_desc font_ter_8x16;
+extern const struct font_desc font_spleen_8x16;
 extern const struct font_desc font_ter_16x32;
 extern const struct font_desc font_vga_6x11;
 extern const struct font_desc font_vga_8x16;
