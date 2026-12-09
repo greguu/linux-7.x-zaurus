@@ -15,6 +15,9 @@ struct sharpsl_charger_machinfo {
 	int batfull_irq;
 	int gpio_batlock;
 	int gpio_fatal;
+	int gpio_power;		/* On/Off key: a press toggles suspend */
+	int gpio_lid;		/* clamshell "Lid Closed" switch: closing suspends */
+	int gpio_led;		/* charge indicator LED */
 	void (*discharge)(int);
 	void (*discharge1)(int);
 	void (*charge)(int);
@@ -61,6 +64,8 @@ struct battery_stat {
 	int mainbat_status;    /* APM Main Battery Status */
 	int mainbat_percent;   /* Main Battery Percentage Charge */
 	int mainbat_voltage;   /* Main Battery Voltage */
+	int mainbat_temp;      /* tenths of a degree C, from the MAX1111 NTC */
+	int mainbat_temp_valid; /* 1 once a temperature has been read */
 };
 
 struct sharpsl_pm_status {
@@ -83,6 +88,9 @@ struct sharpsl_pm_status {
 
 	int full_count;
 	unsigned long charge_start_time;
+	unsigned int power_wake_pending;	/* the next power key edge is the wake edge */
+	u64 power_key_debounce;			/* ktime (ns): edges before this are ignored */
+	u64 lid_debounce;			/* ktime (ns): edges before this are ignored */
 	struct sharpsl_charger_machinfo *machinfo;
 	struct battery_stat battstat;
 };
