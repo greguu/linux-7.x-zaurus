@@ -48,8 +48,8 @@
 		sharp,cpr = <0x01>;
 		sharp,io-dir = <0x1fe>;
 		sharp,io-out = <0x06>;
-		sharp,suspend-clr = <0x1f8>;
-		sharp,suspend-set = <0x05>;
+		sharp,suspend-clr = <0x3f0>;
+		sharp,suspend-set = <0x0a>;
 		status = "okay";
 	};
 
@@ -64,7 +64,7 @@
 		/* PA12-PA16, PA18, PA19 are outputs; CF_POWER (PA16) stays set at probe */
 		sharp,io-dir = <0x37c>;
 		sharp,io-out = <0x5c>;
-		sharp,suspend-clr = <0x198>;
+		sharp,suspend-clr = <0x330>;
 		sharp,suspend-set = <0x00>;
 		status = "okay";
 	};
