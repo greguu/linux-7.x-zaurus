@@ -104,6 +104,7 @@ enum {
 	SLEEP_SAVE_PSTR,
 	SLEEP_SAVE_MDREFR,
 	SLEEP_SAVE_PCFR,
+	SLEEP_SAVE_CKEN,
 	SLEEP_SAVE_COUNT
 };
 
@@ -111,6 +112,7 @@ static void pxa27x_cpu_pm_save(unsigned long *sleep_save)
 {
 	sleep_save[SLEEP_SAVE_MDREFR] = __raw_readl(MDREFR);
 	SAVE(PCFR);
+	sleep_save[SLEEP_SAVE_CKEN] = __raw_readl(CKEN);
 
 	SAVE(PSTR);
 }
@@ -119,6 +121,7 @@ static void pxa27x_cpu_pm_restore(unsigned long *sleep_save)
 {
 	__raw_writel(sleep_save[SLEEP_SAVE_MDREFR], MDREFR);
 	RESTORE(PCFR);
+	__raw_writel(sleep_save[SLEEP_SAVE_CKEN], CKEN);
 
 	PSSR = PSSR_RDH | PSSR_PH;
 
