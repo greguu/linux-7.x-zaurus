@@ -53,6 +53,7 @@ struct pxamci_host {
 	struct clk		*clk;
 	unsigned long		clkrate;
 	unsigned int		clkrt;
+	unsigned int		clk_count;	/* our enables of clk */
 	unsigned int		cmdat;
 	unsigned int		imask;
 	unsigned int		power_mode;
@@ -463,8 +464,10 @@ static void pxamci_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		unsigned long rate = host->clkrate;
 		unsigned int clk = rate / ios->clock;
 
-		if (host->clkrt == CLKRT_OFF)
+		if (host->clkrt == CLKRT_OFF) {
 			clk_prepare_enable(host->clk);
+			host->clk_count++;
+		}
 
 		if (ios->clock == 26000000) {
 			/* to support 26MHz */
@@ -492,6 +495,8 @@ static void pxamci_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		if (host->clkrt != CLKRT_OFF) {
 			host->clkrt = CLKRT_OFF;
 			clk_disable_unprepare(host->clk);
+			if (host->clk_count)
+				host->clk_count--;
 		}
 	}
 
@@ -678,6 +683,7 @@ static int pxamci_probe(struct platform_device *pdev)
 	ret = clk_prepare_enable(host->clk);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to enable clock\n");
+	host->clk_count = 1;
 
 	host->clkrate = clk_get_rate(host->clk);
 
@@ -799,6 +805,63 @@ static void pxamci_remove(struct platform_device *pdev)
 	}
 }
 
+/*
+ * Stop the MMC clock and drop all our enables before sleep, and enable it
+ * again from zero on resume, so that the clock gate is set again after
+ * suspend to RAM. Power-cycle the card on resume: after sleep it can stop
+ * answering commands.
+ */
+static int pxamci_pm_suspend(struct device *dev)
+{
+	struct mmc_host *mmc = dev_get_drvdata(dev);
+	struct pxamci_host *host = mmc_priv(mmc);
+
+	if (host->clkrt != CLKRT_OFF) {
+		pxamci_stop_clock(host);
+		host->clkrt = CLKRT_OFF;
+	}
+	while (host->clk_count) {
+		clk_disable_unprepare(host->clk);
+		host->clk_count--;
+	}
+
+	return 0;
+}
+
+static int pxamci_pm_resume(struct device *dev)
+{
+	struct mmc_host *mmc = dev_get_drvdata(dev);
+	struct pxamci_host *host = mmc_priv(mmc);
+
+	while (host->clk_count) {
+		clk_disable_unprepare(host->clk);
+		host->clk_count--;
+	}
+	clk_prepare_enable(host->clk);
+	host->clk_count = 1;
+
+	if (mmc->card && !IS_ERR(mmc->supply.vmmc)) {
+		struct regulator *vmmc = mmc->supply.vmmc;
+
+		/* Take the enable count first, so the disable below really switches the rail off */
+		if (!mmc->regulator_enabled) {
+			if (regulator_enable(vmmc))
+				dev_warn(dev, "cannot enable the card supply\n");
+			mmc->regulator_enabled = true;
+		}
+		regulator_disable(vmmc);
+		mdelay(10);
+		if (regulator_enable(vmmc))
+			dev_warn(dev, "cannot enable the card supply\n");
+		mdelay(20);
+		schedule_delayed_work(&mmc->detect, msecs_to_jiffies(100));
+	}
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(pxamci_pm_ops, pxamci_pm_suspend, pxamci_pm_resume);
+
 static struct platform_driver pxamci_driver = {
 	.probe		= pxamci_probe,
 	.remove		= pxamci_remove,
@@ -806,6 +869,7 @@ static struct platform_driver pxamci_driver = {
 		.name	= DRIVER_NAME,
 		.probe_type = PROBE_FORCE_SYNCHRONOUS,
 		.of_match_table = of_match_ptr(pxa_mmc_dt_ids),
+		.pm		= pm_sleep_ptr(&pxamci_pm_ops),
 	},
 };
 
