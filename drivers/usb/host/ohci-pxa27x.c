@@ -323,6 +323,31 @@ static void pxa27x_stop_hc(struct pxa27x_ohci *pxa_ohci, struct device *dev)
 }
 
 #ifdef CONFIG_OF
+/*
+ * Port 2 transceiver is shared between the host (OHCI) and the device (UDC)
+ * controller. Select the host as owner, with the D+/D- pull-downs on. UP2OCR
+ * sits in the UDC register block.
+ */
+#define PXA_UP2OCR_PHYS		0x40600020
+#define PXA_UP2OCR_DPPDE	BIT(2)
+#define PXA_UP2OCR_DMPDE	BIT(3)
+#define PXA_UP2OCR_HXS		BIT(16)
+#define PXA_UP2OCR_HXOE		BIT(17)
+
+static int ohci_pxa_up2ocr_host_init(struct device *dev)
+{
+	void __iomem *up2ocr = ioremap(PXA_UP2OCR_PHYS, 4);
+
+	if (!up2ocr)
+		return -ENOMEM;
+
+	writel(PXA_UP2OCR_HXS | PXA_UP2OCR_HXOE | PXA_UP2OCR_DPPDE |
+	       PXA_UP2OCR_DMPDE, up2ocr);
+	iounmap(up2ocr);
+
+	return 0;
+}
+
 static const struct of_device_id pxa_ohci_dt_ids[] = {
 	{ .compatible = "marvell,pxa-ohci" },
 	{ }
@@ -372,6 +397,8 @@ static int ohci_pxa_of_init(struct platform_device *pdev)
 		pdata->port_mode = tmp;
 	if (!of_property_read_u32(np, "marvell,power-budget", &tmp))
 		pdata->power_budget = tmp;
+	if (of_property_read_bool(np, "marvell,up2ocr-host"))
+		pdata->init = ohci_pxa_up2ocr_host_init;
 
 	pdev->dev.platform_data = pdata;
 
