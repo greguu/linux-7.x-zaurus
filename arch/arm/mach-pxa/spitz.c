@@ -13,11 +13,14 @@
 #include <linux/io.h>
 #include <linux/reboot.h>
 #include <linux/pm.h>
+#include <linux/syscore_ops.h>
+#include <linux/gpio-pxa.h>
 
 #include <asm/mach/sharpsl_param.h>
 
 #include "generic.h"
 #include "mfp-pxa27x.h"
+#include "pxa2xx-regs.h"
 #include "reset.h"
 #include "smemc.h"
 #include "spitz.h"
@@ -153,6 +156,10 @@ static unsigned long spitz_cf_mfp_config[] __initdata = {
 	/* The codec control bus is i2c-gpio, so these must be plain GPIO */
 	GPIO117_GPIO,
 	GPIO118_GPIO,
+
+	/* Lid switch (SWB) and slide switch (SWA): the keypad function is the reset default */
+	GPIO96_GPIO,
+	GPIO97_GPIO,
 };
 
 /*
@@ -166,6 +173,82 @@ static int __init spitz_cf_slot_init(void)
 	return 0;
 }
 arch_initcall(spitz_cf_slot_init);
+
+/*
+ * Sleep configuration, from the board file's spitz_presuspend(). It runs as a
+ * syscore hook, after the device suspend callbacks. Syscore suspend runs in
+ * reverse registration order, so the MFP syscore (registered at postcore)
+ * runs after this one and applies the MFP_LPM_KEEP_OUTPUT bits on top of the
+ * PGSR values set here.
+ *
+ *  - PSLR_SL_ROD: disable nRESET_OUT. Otherwise the SoC asserts nRESET_OUT in
+ *    sleep and resets the SCOOP chips: GPCR is cleared, so the CF_POWER (SD
+ *    card rail) and LCD backlight pins become inputs and the panel stays dark
+ *    and the SD card dead after resume.
+ *  - PGSR0-3: pin states in sleep, keypad strobes low except KEY_STROBE0.
+ *  - PKSR: clear the keypad level-detect status.
+ *  - PMCR: clear it, as the board file did, so that the bootloader state
+ *    does not take part in the sleep and wake sequence.
+ *  - PCFR: GPR_EN and OPDE: stop the 3.6 MHz oscillator and drive the PCMCIA
+ *    and chip select lines. PCFR_PI2CEN is kept.
+ *
+ * The Akita has different PGSR2/3 values, as in the board file.
+ */
+static int spitz_sleep_suspend(void *data)
+{
+	PGSR0 = 0x00144018;
+	PGSR1 = 0x00EF0000;
+	if (of_machine_is_compatible("sharp,akita")) {
+		PGSR2 = 0x2121C000;
+		PGSR3 = 0x00600400;
+	} else {
+		PGSR2 = 0x0121C000;
+		PGSR3 = 0x00600000;
+	}
+
+	PGSR0 &= ~SPITZ_GPIO_G0_STROBE_BIT;
+	PGSR1 &= ~SPITZ_GPIO_G1_STROBE_BIT;
+	PGSR2 &= ~SPITZ_GPIO_G2_STROBE_BIT;
+	PGSR3 &= ~SPITZ_GPIO_G3_STROBE_BIT;
+	PGSR2 |= GPIO_bit(SPITZ_GPIO_KEY_STROBE0);
+
+	/*
+	 * Wake-up sources: KEY_INT (GPIO0, keyboard) on both edges, RESET
+	 * (GPIO1) on the rising edge, the RTC alarm and the On/Off key. The key
+	 * is GPIO95, which can only wake the CPU through the keypad wake
+	 * register: it is bit 12 of PKWR. The registers are assigned, so that
+	 * wake sources armed by drivers do not wake the board at once.
+	 */
+	PRER = GPIO_bit(SPITZ_GPIO_KEY_INT) | GPIO_bit(SPITZ_GPIO_RESET);
+	PFER = GPIO_bit(SPITZ_GPIO_KEY_INT);
+	PWER = GPIO_bit(SPITZ_GPIO_KEY_INT) | GPIO_bit(SPITZ_GPIO_RESET) | PWER_RTC;
+	PKWR = 1 << 12;
+
+	PKSR = 0xffffffff;
+	PMCR = 0x00;
+	PSLR |= PSLR_SL_ROD;
+	PCFR = PCFR_GPR_EN | PCFR_OPDE | (PCFR & PCFR_PI2CEN);
+
+	return 0;
+}
+
+static const struct syscore_ops spitz_sleep_syscore_ops = {
+	.suspend = spitz_sleep_suspend,
+};
+
+static struct syscore spitz_sleep_syscore = {
+	.ops = &spitz_sleep_syscore_ops,
+};
+
+static int __init spitz_sleep_init(void)
+{
+	if (!of_machine_is_compatible("sharp,spitz"))
+		return 0;
+
+	register_syscore(&spitz_sleep_syscore);
+	return 0;
+}
+arch_initcall(spitz_sleep_init);
 
 module_platform_driver(spitz_driver);
 

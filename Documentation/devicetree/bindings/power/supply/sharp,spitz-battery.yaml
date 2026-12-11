@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/sharp,spitz-battery.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp Zaurus SL-Cxx00 battery
+
+maintainers:
+  - greguu <greguu@null.net>
+
+description:
+  Battery of the Sharp Zaurus SL-C1000, SL-C3000, SL-C3100 and SL-C3200. The
+  sharpsl-pm driver measures the battery through the MAX1111 ADC. This node
+  gives the design capacity, which the driver needs to report the energy
+  attributes of the battery.
+
+properties:
+  compatible:
+    const: sharp,spitz-battery
+
+  design-capacity-mah:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    default: 1800
+    description: Design capacity of the battery, in mAh.
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    battery {
+        compatible = "sharp,spitz-battery";
+        design-capacity-mah = <1800>;
+    };
