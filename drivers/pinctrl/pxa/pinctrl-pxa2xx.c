@@ -173,20 +173,16 @@ static int pxa2xx_pmx_set_mux(struct pinctrl_dev *pctldev, unsigned function,
 	shift = (pin % 16) << 1;
 	dev_dbg(pctl->dev, "set_mux(pin=%d): af=%d dir=%d\n",
 		pin, df->muxval >> 1, df->muxval & 0x1);
-	pr_info("diag7: set_mux pin=%d af=%d dir=%d gafr_pre\n",
-		pin, df->muxval >> 1, df->muxval & 0x1);
 
 	spin_lock_irqsave(&pctl->lock, flags);
 
 	val = readl_relaxed(gafr);
 	val = (val & ~(0x3 << shift)) | ((df->muxval >> 1) << shift);
 	writel_relaxed(val, gafr);
-	pr_info("diag7: set_mux pin=%d gafr_done\n", pin);
 
 	val = readl_relaxed(gpdr);
 	val = (val & ~BIT(pin % 32)) | ((df->muxval & 1) ? BIT(pin % 32) : 0);
 	writel_relaxed(val, gpdr);
-	pr_info("diag7: set_mux pin=%d gpdr_done\n", pin);
 
 	spin_unlock_irqrestore(&pctl->lock, flags);
 
