@@ -24109,6 +24109,22 @@ T:	git git://linuxtv.org/media.git
 F:	drivers/media/i2c/rj54n1cb0c.c
 F:	include/media/i2c/rj54n1cb0c.h
 
+SHARP ZAURUS SL-Cxx00 DEVICE TREE SUPPORT
+M:	greguu <greguu@null.net>
+S:	Maintained
+F:	Documentation/arch/arm/pxa/zaurus.rst
+F:	Documentation/devicetree/bindings/arm/sharp,spitz-machine.yaml
+F:	Documentation/devicetree/bindings/arm/sharp,zaurus.yaml
+F:	Documentation/devicetree/bindings/display/panel/sharp,corgi-lcd.yaml
+F:	Documentation/devicetree/bindings/gpio/sharp,scoop-gpio.yaml
+F:	Documentation/devicetree/bindings/mtd/sharp,sharpsl-nand.yaml
+F:	Documentation/devicetree/bindings/pcmcia/sharp,sharpsl-pcmcia.yaml
+F:	Documentation/devicetree/bindings/power/supply/sharp,spitz-battery.yaml
+F:	Documentation/devicetree/bindings/sound/sharp,spitz-audio.yaml
+F:	arch/arm/boot/dts/intel/pxa/pxa270-sharp-zaurus-*
+F:	arch/arm/mach-pxa/sharpsl_pm.*
+F:	arch/arm/mach-pxa/spitz*
+
 SHRINKER
 M:	Andrew Morton <akpm@linux-foundation.org>
 M:	Dave Chinner <david@fromorbit.com>

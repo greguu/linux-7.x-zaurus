@@ -1,3 +1,111 @@
+Sharp Zaurus SL-Cxx00: migrate to device tree
+=============================================
+
+This series moves the Sharp Zaurus SL-C1000 (Akita), SL-C3000 (Spitz) and
+SL-C3100/SL-C3200 (Borzoi) from the mach-pxa board file to the device
+tree.
+
+Patches 1-11 add the bindings. Patches 12-16 add device tree support to the
+PXA clock, pinctrl, SCOOP, SSP and corgi-lcd drivers. Patches 17-21 are
+generic PXA driver fixes that the boards need. Patches 22-26 convert the
+NAND, PCMCIA, OHCI and audio drivers. Patches 27-36 replace the board
+file and its power management with a device tree machine driver. Patch
+37 adds the device trees. Patches 38-40 add the documentation page, the
+MAINTAINERS entry and a new spitz_defconfig for the device tree.
+
+Patches 41-46 are optional: the smf partition read-only option, the
+SanDisk CF card id, the USB host power budget, two workarounds in pxafb and
+pxa_dma whose need is still being evaluated, and the Terminus and Spleen
+8x16 console fonts.
+
+Patches 47-52 are fixes and device tree conversions found on the SL-C1000
+(Akita): the SPI driver registers late enough for the GPIO controller, the
+max1111 hwmon driver and the ISL6271A core regulator use current APIs and
+device tree, the PCMCIA timing follows CPU frequency changes, and the
+battery and charger description of the SL-Cxx00 moves from board code to a
+device tree node.
+
+Tested on an SL-C3100 (Borzoi): boot from SD, NAND, CompactFlash, LCD and
+backlight, USB host and audio playback. The Spitz and Akita device trees
+and the new spitz_defconfig are build-tested only. The new bindings pass
+dt_binding_check.
+
+Known issue: suspend to RAM resumes on some boots only. On other boots the
+board does not wake from the power key or the RTC alarm. The cause is not
+yet known.
+
+The series is based on v7.0.
+
+Patch list ('*' = optional)
+---------------------------
+
+ 1   dt-bindings: mtd: add the Sharp SL series NAND controller
+ 2   dt-bindings: pcmcia: add the Sharp SL series PCMCIA socket
+ 3   dt-bindings: sound: add the Sharp SL-Cxx00 audio card
+ 4   dt-bindings: usb: pxa-usb: add marvell,up2ocr-host
+ 5   dt-bindings: arm: add the Sharp Zaurus SL-Cxx00 boards
+ 6   dt-bindings: arm: add the Sharp Zaurus SL-Cxx00 machine node
+ 7   dt-bindings: gpio: add the Sharp SCOOP chip
+ 8   dt-bindings: display: add the Sharp Corgi LCD
+ 9   dt-bindings: power: supply: add the Sharp Spitz battery
+10   dt-bindings: sound: add the Marvell PXA2xx I2S controller
+11   dt-bindings: pinctrl: add the Marvell PXA27x pin controller
+12   clk: pxa: register the PXA27x clocks from a device tree node
+13   pinctrl: pxa27x: parse pinmux states from device tree
+14   ARM: scoop: probe the SCOOP chips from device tree
+15   spi: pxa2xx: match the PXA25x and PXA27x SSP compatibles
+16   backlight: corgi_lcd: probe without platform data
+17   mmc: pxamci: enable the clock at probe and set up the data registers after DMA
+18   mmc: pxamci: stop the clock across suspend
+19   pcmcia: soc_common: start the status poll timer
+20   pcmcia: pxa2xx: set MECR:NOS when a socket above 0 is used
+21   ARM: pxa27x: save and restore CKEN across suspend
+22   mtd: nand: sharpsl: probe from device tree
+23   pcmcia: sharpsl: probe sockets from device tree
+24   usb: ohci-pxa27x: set port 2 to host mode from device tree
+25   ASoC: pxa2xx-i2s: add a device tree match
+26   ASoC: spitz: probe from device tree
+27   ARM: pxa: spitz: replace the board file with a device tree machine driver
+28   ARM: pxa: spitz: set up the CF slot pins
+29   ARM: pxa: spitz: set up the I2S and codec bus pins
+30   ARM: pxa: spitz: configure the sleep state before suspend
+31   ARM: pxa: sharpsl_pm: rework for device tree boards
+32   ARM: pxa: spitz_pm: drop the board file PM hooks
+33   ARM: pxa: spitz: arm the wake-up sources before suspend
+34   ARM: pxa: sharpsl_pm: do not read the battery around suspend
+35   ARM: pxa: spitz: clear PMCR before sleep
+36   ARM: pxa: spitz: set up the lid and slide switch pins
+37   ARM: dts: pxa: add the Sharp Zaurus SL-Cxx00 device trees
+38   Documentation: arm: pxa: add the Sharp Zaurus page
+39   MAINTAINERS: add the Sharp Zaurus device tree support
+40   ARM: configs: spitz_defconfig: switch to the device tree
+41 * mtd: parsers: sharpslpart: make the smf partition read-only
+42 * ata: pata_pcmcia: add the SanDisk SDCFHS-008G CF card
+43 * ARM: dts: pxa: zaurus: set the USB host power budget
+44 * fbdev: pxafb: do not blank or disable the controller
+45 * dma: pxa_dma: guard against broken descriptor chains
+46 * lib/fonts: add Terminus 8x16 and Spleen 8x16 console fonts
+47   spi: pxa2xx: register the platform driver at device_initcall
+48   hwmon: max1111: use hwmon_device_register_with_info()
+49   regulator: isl6271a: add device tree support
+50   ARM: pxa: spitz: enable the power I2C unit
+51   pcmcia: pxa2xx: update the socket timing after every frequency change
+52   ARM: pxa: sharpsl_pm: take the charger description from the device tree
+
+Build notes
+-----------
+
+Run "make spitz_defconfig" with an ARMv5 toolchain (ARCH=arm). The defconfig
+enables CONFIG_ARCH_PXA, CONFIG_MACH_PXA27X_DT, CONFIG_PXA_SHARPSL, the three
+machines, CONFIG_SHARP_SCOOP and CONFIG_SHARPSL_PM. Append the device tree
+blob of the model to the zImage (CONFIG_ARM_APPENDED_DTB). The blobs are
+pxa270-sharp-zaurus-spitz.dtb, -borzoi.dtb and -akita.dtb in
+arch/arm/boot/dts/intel/pxa. The bootloader or kexecboot passes the root
+device on the kernel command line. See Documentation/arch/arm/pxa/zaurus.rst.
+The mainline README follows.
+
+---
+
 Linux kernel
 ============
 

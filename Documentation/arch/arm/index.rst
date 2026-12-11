@@ -47,6 +47,7 @@ SoC-specific documents
    omap/index
 
    pxa/mfp
+   pxa/zaurus
 
 
    sa1100/index
