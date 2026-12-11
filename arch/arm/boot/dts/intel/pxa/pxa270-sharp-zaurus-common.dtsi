@@ -500,6 +500,7 @@
 	marvell,enable-port3;
 	marvell,port-mode = <1>;
 	marvell,no-oc-protection;
+	marvell,power-budget = <250>;
 	marvell,up2ocr-host;
 	status = "okay";
 };
