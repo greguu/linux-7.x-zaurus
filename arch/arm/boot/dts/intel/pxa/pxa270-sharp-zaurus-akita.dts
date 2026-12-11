@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Device Tree for the Sharp Zaurus SL-C1000 (Akita)
+ *
+ * Differences from the Spitz: no internal hard disk (one CF slot), no SCOOP #2,
+ * and a MAX7310 I2C GPIO expander that carries the backlight and microphone
+ * bias pins SCOOP #2 has on the other models.
+ */
+
+/dts-v1/;
+#include "pxa270-sharp-zaurus-common.dtsi"
+
+/ {
+	model = "Sharp Zaurus SL-C1000";
+	compatible = "sharp,akita", "sharp,spitz", "marvell,pxa270";
+};
+
+/* Akita has no second SCOOP chip */
+&scoop0 {
+	status = "disabled";
+};
+
+/* The MAX7310 sits on the codec I2C bus (GPIO 117/118) */
+&{/i2c-codec} {
+	max7310: gpio@18 {
+		compatible = "maxim,max7310";
+		reg = <0x18>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+};
+
+&{/panel} {
+	/delete-property/ enable-gpios;
+	/delete-property/ reset-gpios;
+};
+
+&lcd_spi {
+	BL_CONT-gpios = <&max7310 4 GPIO_ACTIVE_LOW>;
+	BL_ON-gpios = <&max7310 3 GPIO_ACTIVE_HIGH>;
+};
+
+&{/sound} {
+	mic-gpios = <&max7310 2 GPIO_ACTIVE_HIGH>;
+};
+
+/* Only the external CF slot (PCMCIA socket 0, SCOOP #1) exists */
+&pcmcia_ext {
+	sharp,nr-sockets = <1>;
+	status = "okay";
+};
+
+&nand {
+	sharp,bbt-len = <1>;
+	sharp,ecc-layout = "akita";
+	status = "okay";
+};

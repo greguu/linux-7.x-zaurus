@@ -41,13 +41,12 @@
 		gpio: gpio@40e00000 {
 			compatible = "intel,pxa27x-gpio";
 			gpio-ranges = <&pinctrl 0 0 128>;
-			reg = <0x40e00000 0xb0>; /* Limits range to avoid pinctrl conflict */
-			clocks = <&clks CLK_GPIO>; /* Dont use CLK_NONE */
+			reg = <0x40e00000 0xb0>;
+			clocks = <&clks CLK_GPIO>;
 			gpio-controller;
 			#gpio-cells = <2>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
-			gpio-ranges = <&pinctrl 0 0 128>;
 		};
 
 		usb0: usb@4c000000 {
