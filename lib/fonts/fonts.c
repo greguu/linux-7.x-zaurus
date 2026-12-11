@@ -60,6 +60,12 @@ static const struct font_desc *fonts[] = {
 #ifdef CONFIG_FONT_TER16x32
 	&font_ter_16x32,
 #endif
+#ifdef CONFIG_FONT_TER8x16
+	&font_ter_8x16,
+#endif
+#ifdef CONFIG_FONT_SPLEEN8x16
+	&font_spleen_8x16,
+#endif
 #ifdef CONFIG_FONT_6x8
 	&font_6x8,
 #endif

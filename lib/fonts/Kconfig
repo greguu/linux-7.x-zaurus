@@ -139,6 +139,23 @@ config FONT_6x8
 	help
 	  This font is useful for small displays (OLED).
 
+config FONT_TER8x16
+	bool "Terminus 8x16 font (not supported by all drivers)"
+	depends on FRAMEBUFFER_CONSOLE || DRM_PANIC
+	depends on !SPARC && FONTS || SPARC
+	help
+	  Terminus Font, standard 8x16 size. It gives an 80x30 console on a
+	  640x480 display. Glyphs are in CP437 order; double-line box and
+	  block glyphs that Terminus lacks are taken from Spleen.
+
+config FONT_SPLEEN8x16
+	bool "Spleen 8x16 font (not supported by all drivers)"
+	depends on FRAMEBUFFER_CONSOLE || DRM_PANIC
+	depends on !SPARC && FONTS || SPARC
+	help
+	  Spleen Font, 8x16 size. It gives an 80x30 console on a 640x480
+	  display. Glyphs are in CP437 order.
+
 config FONT_AUTOSELECT
 	def_bool y
 	depends on !FONT_8x8
@@ -153,6 +170,8 @@ config FONT_AUTOSELECT
 	depends on !FONT_10x18
 	depends on !FONT_TER10x18
 	depends on !FONT_TER16x32
+	depends on !FONT_TER8x16
+	depends on !FONT_SPLEEN8x16
 	depends on !FONT_6x8
 	select FONT_8x16
 
