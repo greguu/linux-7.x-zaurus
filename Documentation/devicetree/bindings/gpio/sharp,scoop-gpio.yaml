@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpio/sharp,scoop-gpio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sharp SCOOP companion chip
+
+maintainers:
+  - greguu <greguu@null.net>
+
+description:
+  The SCOOP is a companion chip of the Sharp Zaurus PDAs. It provides 16 GPIO
+  lines, which switch the power of the SD and CompactFlash slots, the
+  backlight, the charger, the LEDs and the audio mute lines, and the control
+  register of the PCMCIA slot. Bit n + 1 of the GPIO registers is the line
+  with the offset n.
+
+properties:
+  compatible:
+    enum:
+      - sharp,scoop
+      - sharp,scoop-gpio
+
+  reg:
+    maxItems: 1
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  sharp,gpio-base:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: First GPIO number of the controller.
+
+  sharp,cpr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Value of the card power register (CPR) at probe.
+
+  sharp,io-dir:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Value of the GPIO direction register (GPCR) at probe.
+
+  sharp,io-out:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Value of the GPIO output register (GPWR) at probe.
+
+  sharp,suspend-clr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: GPIO output bits that are cleared when the system suspends.
+
+  sharp,suspend-set:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: GPIO output bits that are set when the system suspends.
+
+required:
+  - compatible
+  - reg
+  - gpio-controller
+  - '#gpio-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    gpio@10800000 {
+        compatible = "sharp,scoop-gpio";
+        reg = <0x10800000 0x1000>;
+        gpio-controller;
+        #gpio-cells = <2>;
+        sharp,gpio-base = <192>;
+        sharp,cpr = <0x04>;
+        sharp,io-dir = <0x37c>;
+        sharp,io-out = <0x5c>;
+        sharp,suspend-clr = <0x330>;
+        sharp,suspend-set = <0x00>;
+    };
