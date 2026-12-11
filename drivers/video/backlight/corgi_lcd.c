@@ -18,7 +18,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/lcd.h>
-#include <linux/of_device.h>
+#include <linux/of.h>
 #include <linux/spi/spi.h>
 #include <linux/spi/corgi_lcd.h>
 #include <linux/slab.h>
@@ -472,11 +472,6 @@ static int corgi_lcd_resume(struct device *dev)
 	corgibl_flags &= ~CORGIBL_SUSPENDED;
 	corgi_lcd_set_power(lcd->lcd_dev, LCD_POWER_ON);
 	backlight_update_status(lcd->bl_dev);
-	dev_info(dev, "resume: power=%d bl_on=%d bl_cont=%d intensity=%d\n",
-		 lcd->power,
-		 lcd->backlight_on ? gpiod_get_value_cansleep(lcd->backlight_on) : -1,
-		 lcd->backlight_cont ? gpiod_get_value_cansleep(lcd->backlight_cont) : -1,
-		 lcd->intensity);
 	return 0;
 }
 #endif
@@ -525,15 +520,14 @@ static int corgi_lcd_probe(struct spi_device *spi)
 		return PTR_ERR(lcd->lcd_dev);
 
 	lcd->power = LCD_POWER_OFF;
-	lcd->mode = pdata ? pdata->init_mode : CORGI_LCD_MODE_VGA;
+	lcd->mode = (pdata) ? pdata->init_mode : CORGI_LCD_MODE_VGA;
 
 	memset(&props, 0, sizeof(struct backlight_properties));
 	props.type = BACKLIGHT_RAW;
 	props.max_brightness = pdata ? pdata->max_intensity : 0x2f;
-
 	lcd->bl_dev = devm_backlight_device_register(&spi->dev, "corgi_bl",
-						     &spi->dev, lcd,
-					      &corgi_bl_ops, &props);
+						&spi->dev, lcd, &corgi_bl_ops,
+						&props);
 	if (IS_ERR(lcd->bl_dev))
 		return PTR_ERR(lcd->bl_dev);
 
