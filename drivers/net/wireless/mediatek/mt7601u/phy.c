@@ -339,6 +339,38 @@ static void mt7601u_apply_ch14_fixup(struct mt7601u_dev *dev, int hw_chan)
 	}
 }
 
+static unsigned int tx_power_cap;
+module_param(tx_power_cap, uint, 0444);
+MODULE_PARM_DESC(tx_power_cap, "Cap the TX ALC init/limit power, 1..63 (default 0: off)");
+
+static int tx_rate_pwr = -32;
+module_param(tx_rate_pwr, int, 0444);
+MODULE_PARM_DESC(tx_rate_pwr, "Per-rate TX power byte (s6, -32..31) used with tx_power_cap (default -32)");
+
+/* For weak USB ports: limit the TX power the chip is programmed with. */
+static void mt7601u_apply_tx_power_cap(struct mt7601u_dev *dev)
+{
+	static const u16 regs[] = {
+		MT_TX_PWR_CFG_0, MT_TX_PWR_CFG_1, MT_TX_PWR_CFG_2,
+		MT_TX_PWR_CFG_3, MT_TX_PWR_CFG_4, MT_TX_PWR_CFG_7,
+		MT_TX_PWR_CFG_8, MT_TX_PWR_CFG_9,
+		MT_TX_PWR_CFG_0_EXT, MT_TX_PWR_CFG_1_EXT,
+	};
+	u32 cap, rate;
+	int i;
+
+	if (!tx_power_cap)
+		return;
+
+	cap = min_t(u32, tx_power_cap, 0x3f);
+	mt7601u_rmw(dev, MT_TX_ALC_CFG_0, 0x3f3f3f3f,
+		    cap | cap << 8 | cap << 16 | cap << 24);
+
+	rate = int_to_s6(tx_rate_pwr);
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		mt7601u_wr(dev, regs[i], rate * 0x01010101);
+}
+
 static int __mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 				     struct cfg80211_chan_def *chandef)
 {
@@ -413,6 +445,7 @@ static int __mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 
 	mt7601u_rmw(dev, MT_TX_ALC_CFG_0, 0x3f3f,
 		    dev->ee->chan_pwr[chan_idx] & 0x3f);
+	mt7601u_apply_tx_power_cap(dev);
 
 	ret = mt7601u_write_reg_pairs(dev, MT_MCU_MEMMAP_BBP,
 				      bbp_settings, ARRAY_SIZE(bbp_settings));
@@ -430,6 +463,7 @@ static int __mt7601u_phy_set_channel(struct mt7601u_dev *dev,
 					 int_to_s6(t->ofdm[0].bw20) << 16 |
 					 int_to_s6(t->cck[1].bw20) << 8 |
 					 int_to_s6(t->cck[0].bw20));
+	mt7601u_apply_tx_power_cap(dev);
 
 	if (test_bit(MT7601U_STATE_SCANNING, &dev->state))
 		mt7601u_agc_reset(dev);
@@ -1119,10 +1153,16 @@ void mt7601u_phy_con_cal_onoff(struct mt7601u_dev *dev,
 					     MT_FREQ_CAL_INIT_DELAY);
 }
 
+static bool skip_tssi_cal;
+module_param(skip_tssi_cal, bool, 0444);
+MODULE_PARM_DESC(skip_tssi_cal, "Skip the TSSI DC/gain calibration at init (default: off)");
+
 static int mt7601u_init_cal(struct mt7601u_dev *dev)
 {
 	u32 mac_ctrl;
 	int ret;
+
+	mt7601u_apply_tx_power_cap(dev);
 
 	dev->raw_temp = mt7601u_read_bootup_temp(dev);
 	dev->curr_temp = (dev->raw_temp - dev->ee->ref_temp) *
@@ -1168,7 +1208,8 @@ static int mt7601u_init_cal(struct mt7601u_dev *dev)
 
 	mt7601u_rxdc_cal(dev);
 
-	mt7601u_tssi_dc_gain_cal(dev);
+	if (!skip_tssi_cal)
+		mt7601u_tssi_dc_gain_cal(dev);
 
 	mt7601u_wr(dev, MT_MAC_SYS_CTRL, mac_ctrl);
 
