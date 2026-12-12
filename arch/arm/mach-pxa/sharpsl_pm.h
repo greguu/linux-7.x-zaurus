@@ -7,25 +7,9 @@
 #ifndef _MACH_SHARPSL_PM
 #define _MACH_SHARPSL_PM
 
-struct sharpsl_charger_machinfo {
-	void (*init)(void);
-	void (*exit)(void);
-	int gpio_acin;
-	int gpio_batfull;
-	int batfull_irq;
-	int gpio_batlock;
-	int gpio_fatal;
-	int gpio_power;		/* On/Off key: a press toggles suspend */
-	int gpio_lid;		/* clamshell "Lid Closed" switch: closing suspends */
-	int gpio_led;		/* charge indicator LED */
-	void (*discharge)(int);
-	void (*discharge1)(int);
-	void (*charge)(int);
-	void (*measure_temp)(int);
-	void (*presuspend)(void);
-	void (*postsuspend)(void);
-	void (*earlyresume)(void);
-	unsigned long (*read_devdata)(int);
+struct gpio_desc;
+
+/* read_devdata() selectors */
 #define SHARPSL_BATT_VOLT       1
 #define SHARPSL_BATT_TEMP       2
 #define SHARPSL_ACIN_VOLT       3
@@ -33,10 +17,25 @@ struct sharpsl_charger_machinfo {
 #define SHARPSL_STATUS_LOCK     5
 #define SHARPSL_STATUS_CHRGFULL 6
 #define SHARPSL_STATUS_FATAL    7
-	bool (*charger_wakeup)(void);
-	int (*should_wakeup)(unsigned int resume_on_alarm);
-	void (*backlight_limit)(int);
-	int (*backlight_get_status) (void);
+
+/*
+ * Board description, filled from the "sharp,spitz-battery" device tree node:
+ * the charger and sense lines as GPIO descriptors (logical levels, the device
+ * tree carries the polarity) and the charge/fatal thresholds as raw MAX1111
+ * readings (0-255).
+ */
+struct sharpsl_charger_machinfo {
+	struct gpio_desc *gpio_acin;		/* AC adapter present */
+	struct gpio_desc *gpio_batfull;		/* charge complete */
+	struct gpio_desc *gpio_batlock;		/* battery cover closed */
+	struct gpio_desc *gpio_fatal;		/* battery fatal (low) */
+	struct gpio_desc *gpio_power;		/* On/Off key: a press toggles suspend */
+	struct gpio_desc *gpio_lid;		/* clamshell "Lid Closed" switch: closing suspends */
+	struct gpio_desc *gpio_led;		/* charge indicator LED */
+	struct gpio_desc *gpio_charge_on;	/* charger enable */
+	struct gpio_desc *gpio_jk_a;		/* discharge */
+	struct gpio_desc *gpio_jk_b;		/* charge path select */
+	struct gpio_desc *gpio_temp_on;		/* battery thermistor bias */
 	int charge_on_volt;
 	int charge_on_temp;
 	int charge_acin_high;
@@ -46,8 +45,6 @@ struct sharpsl_charger_machinfo {
 	int bat_levels;
 	struct battery_thresh *bat_levels_noac;
 	struct battery_thresh *bat_levels_acin;
-	struct battery_thresh *bat_levels_noac_bl;
-	struct battery_thresh *bat_levels_acin_bl;
 	int status_high_acin;
 	int status_low_acin;
 	int status_high_noac;

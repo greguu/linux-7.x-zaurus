@@ -21,7 +21,9 @@
 #include <linux/apm-emulation.h>
 #include <linux/timer.h>
 #include <linux/delay.h>
-#include <linux/gpio/legacy.h>
+#include <linux/gpio/consumer.h>
+#include <linux/mod_devicetable.h>
+#include <linux/property.h>
 #include <linux/suspend.h>
 #include <linux/power_supply.h>
 #include <linux/of.h>
@@ -34,7 +36,6 @@
 /*
  * Constants
  */
-#define SHARPSL_CHARGE_ON_TIME_INTERVAL        (secs_to_jiffies(60))
 #define SHARPSL_CHARGE_FINISH_TIME             (secs_to_jiffies(10*60))
 #define SHARPSL_BATCHK_TIME                    (secs_to_jiffies(15))
 
@@ -120,6 +121,47 @@ int sharpsl_pm_pxa_read_max1111(int channel)
 EXPORT_SYMBOL_GPL(sharpsl_pm_pxa_read_max1111);
 
 /*
+ * Charger and sense lines. All GPIO values are logical: the device tree
+ * carries the polarity (AC in and charge enable are active low).
+ */
+static void sharpsl_hw_charge(int on)
+{
+	struct sharpsl_charger_machinfo *mi = sharpsl_pm.machinfo;
+
+	/* Awake charging uses JK_B = 0 */
+	gpiod_set_value(mi->gpio_jk_b, 0);
+	gpiod_set_value(mi->gpio_charge_on, !!on);
+}
+
+static void sharpsl_hw_measure_temp(int on)
+{
+	gpiod_set_value(sharpsl_pm.machinfo->gpio_temp_on, on);
+}
+
+static unsigned long sharpsl_read_devdata(int type)
+{
+	struct sharpsl_charger_machinfo *mi = sharpsl_pm.machinfo;
+
+	switch (type) {
+	case SHARPSL_STATUS_ACIN:
+		return gpiod_get_value(mi->gpio_acin);
+	case SHARPSL_STATUS_LOCK:
+		return gpiod_get_value(mi->gpio_batlock);
+	case SHARPSL_STATUS_CHRGFULL:
+		return gpiod_get_value(mi->gpio_batfull);
+	case SHARPSL_STATUS_FATAL:
+		return gpiod_get_value(mi->gpio_fatal);
+	case SHARPSL_ACIN_VOLT:
+		return sharpsl_pm_pxa_read_max1111(MAX1111_ACIN_VOLT);
+	case SHARPSL_BATT_TEMP:
+		return sharpsl_pm_pxa_read_max1111(MAX1111_BATT_TEMP);
+	case SHARPSL_BATT_VOLT:
+	default:
+		return sharpsl_pm_pxa_read_max1111(MAX1111_BATT_VOLT);
+	}
+}
+
+/*
  * MAX1111 temperature channel (NTC thermistor) -> tenths of a degree C.
  *
  * A higher temperature gives a lower ADC code. The table is an approximate
@@ -180,16 +222,12 @@ static int max1111_temp_to_deci_celsius(int raw)
 static int get_percentage(int voltage)
 {
 	int i = sharpsl_pm.machinfo->bat_levels - 1;
-	int bl_status = sharpsl_pm.machinfo->backlight_get_status ?
-			sharpsl_pm.machinfo->backlight_get_status() : 0;
 	struct battery_thresh *thresh;
 
 	if (sharpsl_pm.charge_mode == CHRG_ON)
-		thresh = bl_status ? sharpsl_pm.machinfo->bat_levels_acin_bl :
-				      sharpsl_pm.machinfo->bat_levels_acin;
+		thresh = sharpsl_pm.machinfo->bat_levels_acin;
 	else
-		thresh = bl_status ? sharpsl_pm.machinfo->bat_levels_noac_bl :
-				      sharpsl_pm.machinfo->bat_levels_noac;
+		thresh = sharpsl_pm.machinfo->bat_levels_noac;
 
 	while (i > 0 && (voltage > thresh[i].voltage))
 		i--;
@@ -228,16 +266,11 @@ static void sharpsl_battery_thread(struct work_struct *private_)
 	if (!sharpsl_pm.machinfo)
 		return;
 
-	sharpsl_pm.battstat.ac_status = (sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN) ?
+	sharpsl_pm.battstat.ac_status = (sharpsl_read_devdata(SHARPSL_STATUS_ACIN) ?
 					 APM_AC_ONLINE : APM_AC_OFFLINE);
 
-	/* Without a charge-full IRQ, re-toggle the charger periodically */
-	if (!sharpsl_pm.machinfo->batfull_irq && (sharpsl_pm.charge_mode == CHRG_ON)
-			&& time_after(jiffies, sharpsl_pm.charge_start_time + SHARPSL_CHARGE_ON_TIME_INTERVAL))
-		schedule_delayed_work(&toggle_charger, 0);
-
 	for (i = 0; i < 5; i++) {
-		voltage = sharpsl_pm.machinfo->read_devdata(SHARPSL_BATT_VOLT);
+		voltage = sharpsl_read_devdata(SHARPSL_BATT_VOLT);
 		if (voltage > 0)
 			break;
 	}
@@ -270,10 +303,10 @@ static void sharpsl_battery_thread(struct work_struct *private_)
 
 		for (i = 0; i < 5; i++) {
 			mdelay(SHARPSL_CHECK_BATTERY_WAIT_TIME_TEMP);
-			sharpsl_pm.machinfo->measure_temp(1);
+			sharpsl_hw_measure_temp(1);
 			mdelay(SHARPSL_CHECK_BATTERY_WAIT_TIME_TEMP);
-			tbuf[i] = sharpsl_pm.machinfo->read_devdata(SHARPSL_BATT_TEMP);
-			sharpsl_pm.machinfo->measure_temp(0);
+			tbuf[i] = sharpsl_read_devdata(SHARPSL_BATT_TEMP);
+			sharpsl_hw_measure_temp(0);
 		}
 
 		if (tbuf[0] != -ENODEV) {
@@ -316,10 +349,10 @@ void sharpsl_pm_led(int val)
 		dev_err(sharpsl_pm.dev, "Charging Error!\n");
 	} else if (val == SHARPSL_LED_ON) {
 		dev_dbg(sharpsl_pm.dev, "Charge LED On\n");
-		gpio_set_value(sharpsl_pm.machinfo->gpio_led, 1);
+		gpiod_set_value(sharpsl_pm.machinfo->gpio_led, 1);
 	} else {
 		dev_dbg(sharpsl_pm.dev, "Charge LED Off\n");
-		gpio_set_value(sharpsl_pm.machinfo->gpio_led, 0);
+		gpiod_set_value(sharpsl_pm.machinfo->gpio_led, 0);
 	}
 }
 EXPORT_SYMBOL_GPL(sharpsl_pm_led);
@@ -338,7 +371,7 @@ static void sharpsl_charge_off(void)
 {
 	dev_dbg(sharpsl_pm.dev, "Turning Charger Off\n");
 
-	sharpsl_pm.machinfo->charge(0);
+	sharpsl_hw_charge(0);
 	sharpsl_pm_led(SHARPSL_LED_OFF);
 	sharpsl_pm.charge_mode = CHRG_OFF;
 
@@ -348,7 +381,7 @@ static void sharpsl_charge_off(void)
 static void sharpsl_charge_error(void)
 {
 	sharpsl_pm_led(SHARPSL_LED_ERROR);
-	sharpsl_pm.machinfo->charge(0);
+	sharpsl_hw_charge(0);
 	sharpsl_pm.charge_mode = CHRG_ERROR;
 
 	/* Re-evaluate, so the power_supply status shows the error at once */
@@ -361,7 +394,7 @@ static void sharpsl_charge_toggle(struct work_struct *private_)
 
 	dev_dbg(sharpsl_pm.dev, "Toggling Charger at time: %lx\n", jiffies);
 
-	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN)) {
+	if (!sharpsl_read_devdata(SHARPSL_STATUS_ACIN)) {
 		sharpsl_charge_off();
 		return;
 	}
@@ -383,16 +416,16 @@ static void sharpsl_charge_toggle(struct work_struct *private_)
 	}
 
 	sharpsl_pm_led(SHARPSL_LED_ON);
-	sharpsl_pm.machinfo->charge(0);
+	sharpsl_hw_charge(0);
 	mdelay(SHARPSL_CHARGE_WAIT_TIME);
-	sharpsl_pm.machinfo->charge(1);
+	sharpsl_hw_charge(1);
 
 	sharpsl_pm.charge_start_time = jiffies;
 }
 
 static void sharpsl_ac_timer(struct timer_list *unused)
 {
-	int acin = sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN);
+	int acin = sharpsl_read_devdata(SHARPSL_STATUS_ACIN);
 
 	dev_dbg(sharpsl_pm.dev, "AC Status: %d\n", acin);
 
@@ -419,7 +452,7 @@ static void sharpsl_chrg_full_timer(struct timer_list *unused)
 
 	sharpsl_pm.full_count++;
 
-	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_ACIN)) {
+	if (!sharpsl_read_devdata(SHARPSL_STATUS_ACIN)) {
 		dev_dbg(sharpsl_pm.dev, "Charge Full: AC removed - stop charging!\n");
 		if (sharpsl_pm.charge_mode == CHRG_ON)
 			sharpsl_charge_off();
@@ -451,12 +484,12 @@ static irqreturn_t sharpsl_fatal_isr(int irq, void *dev_id)
 {
 	int is_fatal = 0;
 
-	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_LOCK)) {
+	if (!sharpsl_read_devdata(SHARPSL_STATUS_LOCK)) {
 		dev_err(sharpsl_pm.dev, "Battery now Unlocked! Suspending.\n");
 		is_fatal = 1;
 	}
 
-	if (!sharpsl_pm.machinfo->read_devdata(SHARPSL_STATUS_FATAL)) {
+	if (!sharpsl_read_devdata(SHARPSL_STATUS_FATAL)) {
 		dev_err(sharpsl_pm.dev, "Fatal Batt Error! Suspending.\n");
 		is_fatal = 1;
 	}
@@ -621,12 +654,12 @@ static int sharpsl_check_battery_temp(void)
 	/* Check battery temperature. */
 	for (i = 0; i < 5; i++) {
 		mdelay(SHARPSL_CHECK_BATTERY_WAIT_TIME_TEMP);
-		sharpsl_pm.machinfo->measure_temp(1);
+		sharpsl_hw_measure_temp(1);
 		mdelay(SHARPSL_CHECK_BATTERY_WAIT_TIME_TEMP);
-		buff[i] = sharpsl_pm.machinfo->read_devdata(SHARPSL_BATT_TEMP);
+		buff[i] = sharpsl_read_devdata(SHARPSL_BATT_TEMP);
 		if (buff[i] == -ENODEV)
 			adc_absent = 1;
-		sharpsl_pm.machinfo->measure_temp(0);
+		sharpsl_hw_measure_temp(0);
 	}
 
 	/* -ENODEV: max1111 SPI device not probed yet. Caller retries. */
@@ -650,7 +683,7 @@ static int sharpsl_ac_check(void)
 	int adc_absent = 0;
 
 	for (i = 0; i < 5; i++) {
-		buff[i] = sharpsl_pm.machinfo->read_devdata(SHARPSL_ACIN_VOLT);
+		buff[i] = sharpsl_read_devdata(SHARPSL_ACIN_VOLT);
 		if (buff[i] == -ENODEV)
 			adc_absent = 1;
 		mdelay(SHARPSL_CHECK_BATTERY_WAIT_TIME_ACIN);
@@ -761,7 +794,6 @@ static int spitz_battery_get_property(struct power_supply *psy,
 				      enum power_supply_property psp,
 				      union power_supply_propval *val)
 {
-	struct sharpsl_charger_machinfo *mi = sharpsl_pm.machinfo;
 	int raw;
 
 	switch (psp) {
@@ -777,22 +809,22 @@ static int spitz_battery_get_property(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
 			break;
 		default:
-			val->intval = mi->read_devdata(SHARPSL_STATUS_ACIN) ?
+			val->intval = sharpsl_read_devdata(SHARPSL_STATUS_ACIN) ?
 					POWER_SUPPLY_STATUS_FULL :
 					POWER_SUPPLY_STATUS_DISCHARGING;
 		}
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
-		val->intval = !!mi->read_devdata(SHARPSL_STATUS_LOCK);
+		val->intval = !!sharpsl_read_devdata(SHARPSL_STATUS_LOCK);
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
-		val->intval = (mi->read_devdata(SHARPSL_STATUS_LOCK) &&
-			       mi->read_devdata(SHARPSL_STATUS_FATAL)) ?
+		val->intval = (sharpsl_read_devdata(SHARPSL_STATUS_LOCK) &&
+			       sharpsl_read_devdata(SHARPSL_STATUS_FATAL)) ?
 				POWER_SUPPLY_HEALTH_GOOD :
 				POWER_SUPPLY_HEALTH_NO_BATTERY;
 		break;
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = !!mi->read_devdata(SHARPSL_STATUS_ACIN);
+		val->intval = !!sharpsl_read_devdata(SHARPSL_STATUS_ACIN);
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		val->intval = sharpsl_pm.battstat.mainbat_percent;
@@ -853,15 +885,14 @@ static int spitz_ac_get_property(struct power_supply *psy,
 				 enum power_supply_property psp,
 				 union power_supply_propval *val)
 {
-	struct sharpsl_charger_machinfo *mi = sharpsl_pm.machinfo;
 	int raw;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		val->intval = !!mi->read_devdata(SHARPSL_STATUS_ACIN);
+		val->intval = !!sharpsl_read_devdata(SHARPSL_STATUS_ACIN);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		raw = mi->read_devdata(SHARPSL_ACIN_VOLT);
+		raw = sharpsl_read_devdata(SHARPSL_ACIN_VOLT);
 		if (raw < 0)
 			raw = 0;
 		val->intval = raw * SPITZ_AC_UV_PER_RAW;
@@ -889,15 +920,103 @@ static struct power_supply_desc spitz_ac_desc = {
 	.num_properties = ARRAY_SIZE(spitz_ac_props),
 };
 
+/* Default thresholds (raw MAX1111 readings), overridden by "sharp,*" properties */
+#define SHARPSL_CHARGE_ON_VOLT		0x99	/* ~2.9V */
+#define SHARPSL_CHARGE_ON_TEMP		0xe0
+#define SHARPSL_CHARGE_ON_ACIN_HIGH	0x9b	/* ~6V  */
+#define SHARPSL_CHARGE_ON_ACIN_LOW	0x34	/* ~2V  */
+#define SHARPSL_FATAL_ACIN_VOLT		182	/* ~3.45V */
+#define SHARPSL_FATAL_NOACIN_VOLT	170	/* ~3.40V */
+
+static void sharpsl_pm_read_u32(struct device *dev, const char *prop, int *val,
+				int def)
+{
+	u32 v;
+
+	*val = def;
+	if (!device_property_read_u32(dev, prop, &v))
+		*val = v;
+}
+
+static int sharpsl_pm_parse(struct device *dev,
+			    struct sharpsl_charger_machinfo *mi)
+{
+	/* Sense inputs */
+	mi->gpio_acin = devm_gpiod_get(dev, "ac-in", GPIOD_IN);
+	if (IS_ERR(mi->gpio_acin))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_acin), "ac-in\n");
+	mi->gpio_batfull = devm_gpiod_get(dev, "charge-full", GPIOD_IN);
+	if (IS_ERR(mi->gpio_batfull))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_batfull), "charge-full\n");
+	mi->gpio_batlock = devm_gpiod_get(dev, "battery-cover", GPIOD_IN);
+	if (IS_ERR(mi->gpio_batlock))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_batlock), "battery-cover\n");
+	mi->gpio_fatal = devm_gpiod_get(dev, "fatal-battery", GPIOD_IN);
+	if (IS_ERR(mi->gpio_fatal))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_fatal), "fatal-battery\n");
+	mi->gpio_power = devm_gpiod_get_optional(dev, "power-key", GPIOD_IN);
+	if (IS_ERR(mi->gpio_power))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_power), "power-key\n");
+	mi->gpio_lid = devm_gpiod_get_optional(dev, "lid", GPIOD_IN);
+	if (IS_ERR(mi->gpio_lid))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_lid), "lid\n");
+
+	/* Control outputs, in a safe state (charger off, LED off) */
+	mi->gpio_temp_on = devm_gpiod_get(dev, "adc-temp-on", GPIOD_OUT_LOW);
+	if (IS_ERR(mi->gpio_temp_on))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_temp_on), "adc-temp-on\n");
+	mi->gpio_jk_b = devm_gpiod_get(dev, "jk-b", GPIOD_OUT_LOW);
+	if (IS_ERR(mi->gpio_jk_b))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_jk_b), "jk-b\n");
+	mi->gpio_charge_on = devm_gpiod_get(dev, "charge-on", GPIOD_OUT_LOW);
+	if (IS_ERR(mi->gpio_charge_on))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_charge_on), "charge-on\n");
+	mi->gpio_jk_a = devm_gpiod_get(dev, "jk-a", GPIOD_OUT_LOW);
+	if (IS_ERR(mi->gpio_jk_a))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_jk_a), "jk-a\n");
+	mi->gpio_led = devm_gpiod_get(dev, "charge-led", GPIOD_OUT_LOW);
+	if (IS_ERR(mi->gpio_led))
+		return dev_err_probe(dev, PTR_ERR(mi->gpio_led), "charge-led\n");
+
+	sharpsl_pm_read_u32(dev, "sharp,charge-on-volt", &mi->charge_on_volt,
+			    SHARPSL_CHARGE_ON_VOLT);
+	sharpsl_pm_read_u32(dev, "sharp,charge-on-temp", &mi->charge_on_temp,
+			    SHARPSL_CHARGE_ON_TEMP);
+	sharpsl_pm_read_u32(dev, "sharp,charge-acin-high", &mi->charge_acin_high,
+			    SHARPSL_CHARGE_ON_ACIN_HIGH);
+	sharpsl_pm_read_u32(dev, "sharp,charge-acin-low", &mi->charge_acin_low,
+			    SHARPSL_CHARGE_ON_ACIN_LOW);
+	sharpsl_pm_read_u32(dev, "sharp,fatal-acin-volt", &mi->fatal_acin_volt,
+			    SHARPSL_FATAL_ACIN_VOLT);
+	sharpsl_pm_read_u32(dev, "sharp,fatal-noacin-volt", &mi->fatal_noacin_volt,
+			    SHARPSL_FATAL_NOACIN_VOLT);
+	sharpsl_pm_read_u32(dev, "sharp,status-high-acin", &mi->status_high_acin, 188);
+	sharpsl_pm_read_u32(dev, "sharp,status-low-acin", &mi->status_low_acin, 178);
+	sharpsl_pm_read_u32(dev, "sharp,status-high-noac", &mi->status_high_noac, 185);
+	sharpsl_pm_read_u32(dev, "sharp,status-low-noac", &mi->status_low_noac, 175);
+
+	mi->bat_levels = 40;
+	mi->bat_levels_noac = sharpsl_battery_levels_noac;
+	mi->bat_levels_acin = sharpsl_battery_levels_acin;
+
+	return 0;
+}
+
 static int sharpsl_pm_probe(struct platform_device *pdev)
 {
+	struct sharpsl_charger_machinfo *mi;
 	int ret, irq;
 
-	if (!pdev->dev.platform_data)
-		return -EINVAL;
+	mi = devm_kzalloc(&pdev->dev, sizeof(*mi), GFP_KERNEL);
+	if (!mi)
+		return -ENOMEM;
+
+	ret = sharpsl_pm_parse(&pdev->dev, mi);
+	if (ret)
+		return ret;
 
 	sharpsl_pm.dev = &pdev->dev;
-	sharpsl_pm.machinfo = pdev->dev.platform_data;
+	sharpsl_pm.machinfo = mi;
 	sharpsl_pm.charge_mode = CHRG_OFF;
 	sharpsl_pm.flags = 0;
 	sharpsl_pm.power_wake_pending = 0;
@@ -907,53 +1026,43 @@ static int sharpsl_pm_probe(struct platform_device *pdev)
 	timer_setup(&sharpsl_pm.ac_timer, sharpsl_ac_timer, 0);
 	timer_setup(&sharpsl_pm.chrg_full_timer, sharpsl_chrg_full_timer, 0);
 
-	sharpsl_pm.machinfo->init();
-
-	irq = gpio_to_irq(sharpsl_pm.machinfo->gpio_acin);
+	irq = gpiod_to_irq(mi->gpio_acin);
 	if (request_irq(irq, sharpsl_ac_isr,
 			IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
 			"AC Input Detect", sharpsl_pm.dev))
 		dev_err(sharpsl_pm.dev, "Could not get irq %d (AC).\n", irq);
 
-	irq = gpio_to_irq(sharpsl_pm.machinfo->gpio_batlock);
+	irq = gpiod_to_irq(mi->gpio_batlock);
 	if (request_irq(irq, sharpsl_fatal_isr, IRQF_TRIGGER_FALLING,
 			"Battery Cover", sharpsl_pm.dev))
 		dev_err(sharpsl_pm.dev, "Could not get irq %d (cover).\n", irq);
 
-	if (sharpsl_pm.machinfo->gpio_power) {
-		int pk = sharpsl_pm.machinfo->gpio_power;
-
-		irq = gpio_to_irq(pk);
+	if (mi->gpio_power) {
+		irq = gpiod_to_irq(mi->gpio_power);
 		if (request_irq(irq, sharpsl_power_isr,
 				IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
 				"Power Key", sharpsl_pm.dev))
 			dev_err(sharpsl_pm.dev, "Could not get irq %d (power key).\n", irq);
 	}
 
-	if (sharpsl_pm.machinfo->gpio_lid) {
-		int lid = sharpsl_pm.machinfo->gpio_lid;
-
+	if (mi->gpio_lid) {
 		/* The lid switch is active-high: a rising edge is the lid closing */
-		irq = gpio_to_irq(lid);
+		irq = gpiod_to_irq(mi->gpio_lid);
 		if (request_irq(irq, sharpsl_lid_isr,
 				IRQF_TRIGGER_RISING,
 				"Lid Closed", sharpsl_pm.dev))
 			dev_err(sharpsl_pm.dev, "Could not get irq %d (lid).\n", irq);
 	}
 
-	if (sharpsl_pm.machinfo->gpio_fatal) {
-		irq = gpio_to_irq(sharpsl_pm.machinfo->gpio_fatal);
-		if (request_irq(irq, sharpsl_fatal_isr, IRQF_TRIGGER_FALLING,
-				"Fatal Battery", sharpsl_pm.dev))
-			dev_err(sharpsl_pm.dev, "Could not get irq %d (fatal).\n", irq);
-	}
+	irq = gpiod_to_irq(mi->gpio_fatal);
+	if (request_irq(irq, sharpsl_fatal_isr, IRQF_TRIGGER_FALLING,
+			"Fatal Battery", sharpsl_pm.dev))
+		dev_err(sharpsl_pm.dev, "Could not get irq %d (fatal).\n", irq);
 
-	if (sharpsl_pm.machinfo->batfull_irq) {
-		irq = gpio_to_irq(sharpsl_pm.machinfo->gpio_batfull);
-		if (request_irq(irq, sharpsl_chrg_full_isr, IRQF_TRIGGER_RISING,
-				"CO", sharpsl_pm.dev))
-			dev_err(sharpsl_pm.dev, "Could not get irq %d (CO).\n", irq);
-	}
+	irq = gpiod_to_irq(mi->gpio_batfull);
+	if (request_irq(irq, sharpsl_chrg_full_isr, IRQF_TRIGGER_RISING,
+			"CO", sharpsl_pm.dev))
+		dev_err(sharpsl_pm.dev, "Could not get irq %d (CO).\n", irq);
 
 	ret = device_create_file(&pdev->dev, &battery_percentage_attr);
 	ret |= device_create_file(&pdev->dev, &battery_voltage_attr);
@@ -963,16 +1072,8 @@ static int sharpsl_pm_probe(struct platform_device *pdev)
 	apm_get_power_status = sharpsl_apm_get_power_status;
 
 	/* Battery design capacity, set in DT for aftermarket packs */
-	{
-		struct device_node *bn = of_find_compatible_node(NULL, NULL,
-				"sharp,spitz-battery");
-
-		if (bn) {
-			of_property_read_u32(bn, "design-capacity-mah",
-					     &spitz_batt_design_mah);
-			of_node_put(bn);
-		}
-	}
+	device_property_read_u32(&pdev->dev, "design-capacity-mah",
+				 &spitz_batt_design_mah);
 
 	spitz_battery_psy = power_supply_register(&pdev->dev, &spitz_battery_desc,
 						  NULL);
@@ -1003,19 +1104,16 @@ static void sharpsl_pm_remove(struct platform_device *pdev)
 	device_remove_file(&pdev->dev, &battery_voltage_attr);
 
 	if (sharpsl_pm.machinfo) {
-		free_irq(gpio_to_irq(sharpsl_pm.machinfo->gpio_acin), sharpsl_pm.dev);
-		free_irq(gpio_to_irq(sharpsl_pm.machinfo->gpio_batlock), sharpsl_pm.dev);
-		if (sharpsl_pm.machinfo->gpio_power)
-			free_irq(gpio_to_irq(sharpsl_pm.machinfo->gpio_power), sharpsl_pm.dev);
-		if (sharpsl_pm.machinfo->gpio_lid)
-			free_irq(gpio_to_irq(sharpsl_pm.machinfo->gpio_lid), sharpsl_pm.dev);
-		if (sharpsl_pm.machinfo->gpio_fatal)
-			free_irq(gpio_to_irq(sharpsl_pm.machinfo->gpio_fatal), sharpsl_pm.dev);
-		if (sharpsl_pm.machinfo->batfull_irq)
-			free_irq(gpio_to_irq(sharpsl_pm.machinfo->gpio_batfull), sharpsl_pm.dev);
+		struct sharpsl_charger_machinfo *mi = sharpsl_pm.machinfo;
 
-		if (sharpsl_pm.machinfo->exit)
-			sharpsl_pm.machinfo->exit();
+		free_irq(gpiod_to_irq(mi->gpio_acin), sharpsl_pm.dev);
+		free_irq(gpiod_to_irq(mi->gpio_batlock), sharpsl_pm.dev);
+		if (mi->gpio_power)
+			free_irq(gpiod_to_irq(mi->gpio_power), sharpsl_pm.dev);
+		if (mi->gpio_lid)
+			free_irq(gpiod_to_irq(mi->gpio_lid), sharpsl_pm.dev);
+		free_irq(gpiod_to_irq(mi->gpio_fatal), sharpsl_pm.dev);
+		free_irq(gpiod_to_irq(mi->gpio_batfull), sharpsl_pm.dev);
 	}
 
 	apm_get_power_status = NULL;
@@ -1024,11 +1122,18 @@ static void sharpsl_pm_remove(struct platform_device *pdev)
 	timer_delete_sync(&sharpsl_pm.ac_timer);
 }
 
+static const struct of_device_id sharpsl_pm_of_match[] = {
+	{ .compatible = "sharp,spitz-battery" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sharpsl_pm_of_match);
+
 static struct platform_driver sharpsl_pm_driver = {
 	.probe		= sharpsl_pm_probe,
 	.remove		= sharpsl_pm_remove,
 	.driver		= {
 		.name		= "sharpsl-pm",
+		.of_match_table	= sharpsl_pm_of_match,
 #ifdef CONFIG_PM
 		.pm		= &sharpsl_pm_devops,
 #endif
