@@ -49,18 +49,14 @@ static int mt7601u_add_interface(struct ieee80211_hw *hw,
 	unsigned int idx = 0;
 	unsigned int wcid = GROUP_WCID(idx);
 
-	/* Note: for AP do the AP-STA things mt76 does:
-	 *	- beacon offsets
-	 *	- do mac address tricks
-	 *	- shift vif idx
-	 */
+	if (dev->wcid_mask[wcid / BITS_PER_LONG] & BIT(wcid % BITS_PER_LONG))
+		return -ENOSPC;
+
 	mvif->idx = idx;
 
 	if (!ether_addr_equal(dev->macaddr, vif->addr))
 		mt7601u_set_macaddr(dev, vif->addr);
 
-	if (dev->wcid_mask[wcid / BITS_PER_LONG] & BIT(wcid % BITS_PER_LONG))
-		return -ENOSPC;
 	dev->wcid_mask[wcid / BITS_PER_LONG] |= BIT(wcid % BITS_PER_LONG);
 	mvif->group_wcid.idx = wcid;
 	mvif->group_wcid.hw_key_idx = -1;
@@ -130,6 +126,76 @@ mt76_configure_filter(struct ieee80211_hw *hw, unsigned int changed_flags,
 	mutex_unlock(&dev->mutex);
 }
 
+static int mt7601u_update_ap_beacon(struct mt7601u_dev *dev,
+				    struct ieee80211_vif *vif, u16 interval)
+{
+	int ret;
+
+	ret = mt7601u_mac_ap_write_beacon(dev, vif);
+	mt7601u_mac_ap_beacon_enable(dev, !ret, interval);
+	if (ret)
+		dev_err_ratelimited(dev->dev, "AP beacon update failed: %d\n", ret);
+	return ret;
+}
+
+void mt7601u_ap_beacon_work(struct work_struct *work)
+{
+	struct mt7601u_dev *dev = container_of(work, struct mt7601u_dev,
+					      ap_beacon_work);
+
+	mutex_lock(&dev->mutex);
+	if (dev->ap_vif && dev->ap_beacon_enabled)
+		mt7601u_update_ap_beacon(dev, dev->ap_vif, dev->ap_vif->bss_conf.beacon_int);
+	mutex_unlock(&dev->mutex);
+}
+
+static int mt7601u_set_tim(struct ieee80211_hw *hw, struct ieee80211_sta *sta,
+			   bool set)
+{
+	struct mt7601u_dev *dev = hw->priv;
+
+	/* USB register and MCU transfers may sleep. */
+	ieee80211_queue_work(hw, &dev->ap_beacon_work);
+	return 0;
+}
+
+static int mt7601u_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			    struct ieee80211_bss_conf *info)
+{
+	struct mt7601u_dev *dev = hw->priv;
+	int ret;
+
+	if (!info->beacon_int ||
+	    info->beacon_int > FIELD_MAX(MT_BEACON_TIME_CFG_INTVAL) / 16)
+		return -EINVAL;
+
+	mutex_lock(&dev->mutex);
+	ret = mt7601u_mac_ap_write_beacon(dev, vif);
+	if (!ret) {
+		mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, vif->addr);
+		dev->ap_vif = vif;
+		dev->ap_beacon_enabled = true;
+		mt7601u_mac_ap_beacon_enable(dev, true, info->beacon_int);
+	}
+	mutex_unlock(&dev->mutex);
+	return ret;
+}
+
+static void mt7601u_stop_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+			    struct ieee80211_bss_conf *info)
+{
+	struct mt7601u_dev *dev = hw->priv;
+	static const u8 empty_bssid[ETH_ALEN];
+
+	mutex_lock(&dev->mutex);
+	dev->ap_vif = NULL;
+	dev->ap_beacon_enabled = false;
+	mt7601u_mac_ap_beacon_enable(dev, false, 0);
+	mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, empty_bssid);
+	mutex_unlock(&dev->mutex);
+	cancel_work_sync(&dev->ap_beacon_work);
+}
+
 static void
 mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			 struct ieee80211_bss_conf *info, u64 changed)
@@ -141,7 +207,7 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (changed & BSS_CHANGED_ASSOC)
 		mt7601u_phy_con_cal_onoff(dev, info);
 
-	if (changed & BSS_CHANGED_BSSID) {
+	if (vif->type != NL80211_IFTYPE_AP && (changed & BSS_CHANGED_BSSID)) {
 		mt7601u_addr_wr(dev, MT_MAC_BSSID_DW0, info->bssid);
 
 		/* Note: this is a hack because beacon_int is not changed
@@ -160,8 +226,18 @@ mt7601u_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt7601u_wr(dev, MT_LG_FBK_CFG1, 0x00002100);
 	}
 
-	if (changed & BSS_CHANGED_BEACON_INT)
+	if (vif->type == NL80211_IFTYPE_AP && dev->ap_vif == vif &&
+	    (changed & (BSS_CHANGED_BEACON | BSS_CHANGED_BEACON_INT |
+			BSS_CHANGED_BEACON_ENABLED))) {
+		dev->ap_beacon_enabled = info->enable_beacon;
+		if (dev->ap_beacon_enabled)
+			mt7601u_update_ap_beacon(dev, vif, info->beacon_int);
+		else
+			mt7601u_mac_ap_beacon_enable(dev, false, 0);
+	} else if (vif->type != NL80211_IFTYPE_AP &&
+		   (changed & BSS_CHANGED_BEACON_INT)) {
 		mt7601u_mac_config_tsf(dev, true, info->beacon_int);
+	}
 
 	if (changed & BSS_CHANGED_HT || changed & BSS_CHANGED_ERP_CTS_PROT)
 		mt7601u_mac_set_protection(dev, info->use_cts_prot,
@@ -419,6 +495,9 @@ const struct ieee80211_ops mt7601u_ops = {
 	.config = mt7601u_config,
 	.configure_filter = mt76_configure_filter,
 	.bss_info_changed = mt7601u_bss_info_changed,
+	.start_ap = mt7601u_start_ap,
+	.stop_ap = mt7601u_stop_ap,
+	.set_tim = mt7601u_set_tim,
 	.sta_add = mt7601u_sta_add,
 	.sta_remove = mt7601u_sta_remove,
 	.sta_notify = mt7601u_sta_notify,
