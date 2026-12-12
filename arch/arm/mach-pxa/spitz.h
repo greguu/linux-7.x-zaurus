@@ -182,4 +182,3 @@
  * Shared data structures
  */
 extern struct platform_device spitzssp_device;
-extern struct sharpsl_charger_machinfo spitz_pm_machinfo;

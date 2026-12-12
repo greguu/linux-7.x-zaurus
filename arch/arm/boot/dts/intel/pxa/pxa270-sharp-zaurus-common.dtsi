@@ -330,6 +330,18 @@
 	battery {
 		compatible = "sharp,spitz-battery";
 		design-capacity-mah = <1800>;
+
+		ac-in-gpios = <&gpio 115 GPIO_ACTIVE_LOW>;
+		charge-full-gpios = <&gpio 101 GPIO_ACTIVE_HIGH>;
+		battery-cover-gpios = <&gpio 90 GPIO_ACTIVE_HIGH>;
+		fatal-battery-gpios = <&gpio 21 GPIO_ACTIVE_HIGH>;
+		power-key-gpios = <&gpio 95 GPIO_ACTIVE_HIGH>;
+		lid-gpios = <&gpio 96 GPIO_ACTIVE_HIGH>;
+		jk-b-gpios = <&scoop1 1 GPIO_ACTIVE_HIGH>;
+		charge-on-gpios = <&scoop1 2 GPIO_ACTIVE_LOW>;
+		charge-led-gpios = <&scoop1 6 GPIO_ACTIVE_HIGH>;
+		jk-a-gpios = <&scoop1 7 GPIO_ACTIVE_HIGH>;
+		adc-temp-on-gpios = <&scoop1 8 GPIO_ACTIVE_HIGH>;
 	};
 
 	/* Audio codec control bus, on GPIO 117 (SCL) and 118 (SDA) */
