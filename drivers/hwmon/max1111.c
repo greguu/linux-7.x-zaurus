@@ -15,7 +15,6 @@
 #include <linux/init.h>
 #include <linux/err.h>
 #include <linux/hwmon.h>
-#include <linux/hwmon-sysfs.h>
 #include <linux/spi/spi.h>
 #include <linux/slab.h>
 
@@ -35,7 +34,6 @@ enum chips { max1110, max1111, max1112, max1113 };
 
 struct max1111_data {
 	struct spi_device	*spi;
-	struct device		*hwmon_dev;
 	struct spi_message	msg;
 	struct spi_transfer	xfer[2];
 	uint8_t tx_buf[MAX1111_TX_BUF_SIZE];
@@ -91,25 +89,20 @@ int max1111_read_channel(int channel)
 EXPORT_SYMBOL(max1111_read_channel);
 #endif
 
-/*
- * NOTE: SPI devices do not have a default 'name' attribute, which is
- * likely to be used by hwmon applications to distinguish between
- * different devices, explicitly add a name attribute here.
- */
-static ssize_t name_show(struct device *dev,
-			 struct device_attribute *attr, char *buf)
+static umode_t max1111_is_visible(const void *drvdata,
+				  enum hwmon_sensor_types type, u32 attr,
+				  int channel)
 {
-	return sprintf(buf, "%s\n", to_spi_device(dev)->modalias);
+	return 0444;
 }
 
-static ssize_t show_adc(struct device *dev,
-			struct device_attribute *attr, char *buf)
+static int max1111_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
+			      u32 attr, int channel, long *val)
 {
 	struct max1111_data *data = dev_get_drvdata(dev);
-	int channel = to_sensor_dev_attr(attr)->index;
 	int ret;
 
-	ret = max1111_read(dev, channel);
+	ret = max1111_read(&data->spi->dev, channel);
 	if (ret < 0)
 		return ret;
 
@@ -117,45 +110,40 @@ static ssize_t show_adc(struct device *dev,
 	 * Assume the reference voltage to be 2.048V or 4.096V, with an 8-bit
 	 * sample. The LSB weight is 8mV or 16mV depending on the chip type.
 	 */
-	return sprintf(buf, "%d\n", ret * data->lsb);
+	*val = ret * data->lsb;
+
+	return 0;
 }
 
-#define MAX1111_ADC_ATTR(_id)		\
-	SENSOR_DEVICE_ATTR(in##_id##_input, S_IRUGO, show_adc, NULL, _id)
-
-static DEVICE_ATTR_RO(name);
-static MAX1111_ADC_ATTR(0);
-static MAX1111_ADC_ATTR(1);
-static MAX1111_ADC_ATTR(2);
-static MAX1111_ADC_ATTR(3);
-static MAX1111_ADC_ATTR(4);
-static MAX1111_ADC_ATTR(5);
-static MAX1111_ADC_ATTR(6);
-static MAX1111_ADC_ATTR(7);
-
-static struct attribute *max1111_attributes[] = {
-	&dev_attr_name.attr,
-	&sensor_dev_attr_in0_input.dev_attr.attr,
-	&sensor_dev_attr_in1_input.dev_attr.attr,
-	&sensor_dev_attr_in2_input.dev_attr.attr,
-	&sensor_dev_attr_in3_input.dev_attr.attr,
-	NULL,
+static const struct hwmon_ops max1111_hwmon_ops = {
+	.is_visible = max1111_is_visible,
+	.read = max1111_hwmon_read,
 };
 
-static const struct attribute_group max1111_attr_group = {
-	.attrs	= max1111_attributes,
+static const struct hwmon_channel_info * const max1111_info[] = {
+	HWMON_CHANNEL_INFO(in,
+			   HWMON_I_INPUT, HWMON_I_INPUT,
+			   HWMON_I_INPUT, HWMON_I_INPUT),
+	NULL
 };
 
-static struct attribute *max1110_attributes[] = {
-	&sensor_dev_attr_in4_input.dev_attr.attr,
-	&sensor_dev_attr_in5_input.dev_attr.attr,
-	&sensor_dev_attr_in6_input.dev_attr.attr,
-	&sensor_dev_attr_in7_input.dev_attr.attr,
-	NULL,
+static const struct hwmon_channel_info * const max1110_info[] = {
+	HWMON_CHANNEL_INFO(in,
+			   HWMON_I_INPUT, HWMON_I_INPUT,
+			   HWMON_I_INPUT, HWMON_I_INPUT,
+			   HWMON_I_INPUT, HWMON_I_INPUT,
+			   HWMON_I_INPUT, HWMON_I_INPUT),
+	NULL
 };
 
-static const struct attribute_group max1110_attr_group = {
-	.attrs	= max1110_attributes,
+static const struct hwmon_chip_info max1111_chip_info = {
+	.ops = &max1111_hwmon_ops,
+	.info = max1111_info,
+};
+
+static const struct hwmon_chip_info max1110_chip_info = {
+	.ops = &max1111_hwmon_ops,
+	.info = max1110_info,
 };
 
 static int setup_transfer(struct max1111_data *data)
@@ -184,6 +172,7 @@ static int max1111_probe(struct spi_device *spi)
 {
 	enum chips chip = spi_get_device_id(spi)->driver_data;
 	struct max1111_data *data;
+	struct device *hwmon_dev;
 	int err;
 
 	spi->bits_per_word = 8;
@@ -223,36 +212,20 @@ static int max1111_probe(struct spi_device *spi)
 	data->spi = spi;
 	spi_set_drvdata(spi, data);
 
-	err = sysfs_create_group(&spi->dev.kobj, &max1111_attr_group);
-	if (err) {
-		dev_err(&spi->dev, "failed to create attribute group\n");
-		return err;
-	}
-	if (chip == max1110 || chip == max1112) {
-		err = sysfs_create_group(&spi->dev.kobj, &max1110_attr_group);
-		if (err) {
-			dev_err(&spi->dev,
-				"failed to create extended attribute group\n");
-			goto err_remove;
-		}
-	}
-
-	data->hwmon_dev = hwmon_device_register(&spi->dev);
-	if (IS_ERR(data->hwmon_dev)) {
+	hwmon_dev = devm_hwmon_device_register_with_info(&spi->dev,
+			spi->modalias, data,
+			(chip == max1110 || chip == max1112) ?
+				&max1110_chip_info : &max1111_chip_info,
+			NULL);
+	if (IS_ERR(hwmon_dev)) {
 		dev_err(&spi->dev, "failed to create hwmon device\n");
-		err = PTR_ERR(data->hwmon_dev);
-		goto err_remove;
+		return PTR_ERR(hwmon_dev);
 	}
 
 #ifdef CONFIG_SHARPSL_PM
 	the_max1111 = data;
 #endif
 	return 0;
-
-err_remove:
-	sysfs_remove_group(&spi->dev.kobj, &max1110_attr_group);
-	sysfs_remove_group(&spi->dev.kobj, &max1111_attr_group);
-	return err;
 }
 
 static void max1111_remove(struct spi_device *spi)
@@ -262,9 +235,6 @@ static void max1111_remove(struct spi_device *spi)
 #ifdef CONFIG_SHARPSL_PM
 	the_max1111 = NULL;
 #endif
-	hwmon_device_unregister(data->hwmon_dev);
-	sysfs_remove_group(&spi->dev.kobj, &max1110_attr_group);
-	sysfs_remove_group(&spi->dev.kobj, &max1111_attr_group);
 	mutex_destroy(&data->drvdata_lock);
 }
 
