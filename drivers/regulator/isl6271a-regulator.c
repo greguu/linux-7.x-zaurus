@@ -14,6 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/driver.h>
 #include <linux/i2c.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 
 #define	ISL6271A_VOLTAGE_MIN	850000
@@ -38,7 +39,11 @@ static int isl6271a_get_voltage_sel(struct regulator_dev *dev)
 		dev_err(&pmic->client->dev, "Error getting voltage\n");
 
 	mutex_unlock(&pmic->mtx);
-	return idx;
+	if (idx < 0)
+		return idx;
+
+	/* The voltage code is in bits 3:0, the upper bits read back non-zero (0x1a on the Zaurus) */
+	return idx & 0x0f;
 }
 
 static int isl6271a_set_voltage_sel(struct regulator_dev *dev,
@@ -71,6 +76,8 @@ static const struct regulator_ops isl_fixed_ops = {
 static const struct regulator_desc isl_rd[] = {
 	{
 		.name		= "Core Buck",
+		.of_match	= of_match_ptr("core-buck"),
+		.regulators_node = of_match_ptr("regulators"),
 		.id		= 0,
 		.n_voltages	= 16,
 		.ops		= &isl_core_ops,
@@ -80,6 +87,8 @@ static const struct regulator_desc isl_rd[] = {
 		.uV_step	= ISL6271A_VOLTAGE_STEP,
 	}, {
 		.name		= "LDO1",
+		.of_match	= of_match_ptr("ldo1"),
+		.regulators_node = of_match_ptr("regulators"),
 		.id		= 1,
 		.n_voltages	= 1,
 		.ops		= &isl_fixed_ops,
@@ -88,6 +97,8 @@ static const struct regulator_desc isl_rd[] = {
 		.min_uV		= 1100000,
 	}, {
 		.name		= "LDO2",
+		.of_match	= of_match_ptr("ldo2"),
+		.regulators_node = of_match_ptr("regulators"),
 		.id		= 2,
 		.n_voltages	= 1,
 		.ops		= &isl_fixed_ops,
@@ -119,6 +130,7 @@ static int isl6271a_probe(struct i2c_client *i2c)
 
 	for (i = 0; i < 3; i++) {
 		config.dev = &i2c->dev;
+		config.of_node = i2c->dev.of_node;
 		if (i == 0)
 			config.init_data = init_data;
 		else
@@ -144,9 +156,16 @@ static const struct i2c_device_id isl6271a_id[] = {
 
 MODULE_DEVICE_TABLE(i2c, isl6271a_id);
 
+static const struct of_device_id isl6271a_of_match[] = {
+	{ .compatible = "isil,isl6271a" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, isl6271a_of_match);
+
 static struct i2c_driver isl6271a_i2c_driver = {
 	.driver = {
 		.name = "isl6271a",
+		.of_match_table = isl6271a_of_match,
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = isl6271a_probe,

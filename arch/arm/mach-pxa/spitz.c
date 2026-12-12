@@ -175,6 +175,21 @@ static int __init spitz_cf_slot_init(void)
 arch_initcall(spitz_cf_slot_init);
 
 /*
+ * The core voltage regulator (ISL6271A) sits on the power I2C unit, which
+ * the boot loader does not necessarily enable. Run at arch_initcall, before
+ * the I2C controller driver probes.
+ */
+static int __init spitz_power_i2c_init(void)
+{
+	if (!of_machine_is_compatible("sharp,spitz"))
+		return 0;
+
+	PCFR |= PCFR_PI2CEN;
+	return 0;
+}
+arch_initcall(spitz_power_i2c_init);
+
+/*
  * Sleep configuration, from the board file's spitz_presuspend(). It runs as a
  * syscore hook, after the device suspend callbacks. Syscore suspend runs in
  * reverse registration order, so the MFP syscore (registered at postcore)
