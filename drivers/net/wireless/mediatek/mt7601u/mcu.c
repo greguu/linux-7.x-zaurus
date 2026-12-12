@@ -189,6 +189,10 @@ int mt7601u_mcu_tssi_read_kick(struct mt7601u_dev *dev, int use_hvga)
 	return 0;
 }
 
+static unsigned int skip_cal;
+module_param(skip_cal, uint, 0444);
+MODULE_PARM_DESC(skip_cal, "Bitmask of MCU calibration ids to skip (4 LOFT, 5 TXIQ, 7 DPD, 8 RXIQ), default 0");
+
 int
 mt7601u_mcu_calibrate(struct mt7601u_dev *dev, enum mcu_calibrate cal, u32 val)
 {
@@ -200,6 +204,9 @@ mt7601u_mcu_calibrate(struct mt7601u_dev *dev, enum mcu_calibrate cal, u32 val)
 		.id = cpu_to_le32(cal),
 		.value = cpu_to_le32(val),
 	};
+
+	if (skip_cal & BIT(cal))
+		return 0;
 
 	skb = mt7601u_mcu_msg_alloc(&msg, sizeof(msg));
 	if (!skb)
