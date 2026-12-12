@@ -179,26 +179,18 @@ pxa2xx_pcmcia_frequency_change(struct soc_pcmcia_socket *skt,
 			       unsigned long val,
 			       struct cpufreq_freqs *freqs)
 {
-	switch (val) {
-	case CPUFREQ_PRECHANGE:
-		if (freqs->new > freqs->old) {
-			debug(skt, 2, "new frequency %u.%uMHz > %u.%uMHz, "
-			       "pre-updating\n",
-			       freqs->new / 1000, (freqs->new / 100) % 10,
-			       freqs->old / 1000, (freqs->old / 100) % 10);
-			pxa2xx_pcmcia_set_timing(skt);
-		}
-		break;
-
-	case CPUFREQ_POSTCHANGE:
-		if (freqs->new < freqs->old) {
-			debug(skt, 2, "new frequency %u.%uMHz < %u.%uMHz, "
-			       "post-updating\n",
-			       freqs->new / 1000, (freqs->new / 100) % 10,
-			       freqs->old / 1000, (freqs->old / 100) % 10);
-			pxa2xx_pcmcia_set_timing(skt);
-		}
-		break;
+	/*
+	 * The timing is derived from the rate of the memory clock, which
+	 * clk_get_rate() only reports correctly once the new frequency is
+	 * set. Update after every change, whether the frequency went up or
+	 * down: a pre-update before a speed up would still use the old rate
+	 * and leave the strobes too short for the faster clock.
+	 */
+	if (val == CPUFREQ_POSTCHANGE) {
+		debug(skt, 2, "frequency %u.%uMHz -> %u.%uMHz, updating\n",
+		      freqs->old / 1000, (freqs->old / 100) % 10,
+		      freqs->new / 1000, (freqs->new / 100) % 10);
+		pxa2xx_pcmcia_set_timing(skt);
 	}
 	return 0;
 }
