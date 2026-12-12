@@ -33,6 +33,16 @@
 		};
 	};
 
+	/*
+	 * Machine driver (spitz.c): power-off hook and restart handler. All
+	 * models need it, ON_RESET (GPIO 89) is toggled low-high-low to reset
+	 * the CPU.
+	 */
+	spitz_machine: spitz-machine {
+		compatible = "sharp,spitz";
+		reset-gpios = <&gpio 89 GPIO_ACTIVE_HIGH>;
+	};
+
 	memory@a0000000 {
 		device_type = "memory";
 		reg = <0xa0000000 0x04000000>;
@@ -126,7 +136,7 @@
 				hsync-active = <0>;
 				vsync-active = <0>;
 				de-active = <1>;
-				pixelclk-active = <0>;
+				pixelclk-active = <1>;
 			};
 		};
 
@@ -272,6 +282,8 @@
 		reg = <0x41700000 0x40>;
 		interrupts = <16>;
 		clocks = <&clks CLK_SSP2>;
+		dmas = <&pdma 15 3>, <&pdma 16 3>;
+		dma-names = "rx", "tx";
 		#address-cells = <1>;
 		#size-cells = <0>;
 		num-cs = <3>;
@@ -374,7 +386,8 @@
 		regulator-name = "vcc_mmc";
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
-		enable-gpios = <&scoop1 5 GPIO_ACTIVE_HIGH>;
+		gpios = <&scoop1 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
 	};
 
 	/*

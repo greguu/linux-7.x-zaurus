@@ -1,20 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Shared part of the Sharp Zaurus SL-C3x00 device trees (Spitz, Borzoi,
- * Terrier): machine node and the two CF slots. The model, the compatible
+ * Terrier): the two CF slots. The model, the compatible
  * and the NAND flash settings are set by the including .dts.
  */
 
 #include "pxa270-sharp-zaurus-common.dtsi"
-
-/ {
-	/* Machine driver: power-off hook and restart handler (spitz.c) */
-	spitz_machine: spitz-machine {
-		compatible = "sharp,spitz";
-		/* ON_RESET, toggled low-high-low to reset the CPU */
-		reset-gpios = <&gpio 89 GPIO_ACTIVE_HIGH>;
-	};
-};
 
 /* Internal CF slot: PCMCIA socket 1, SCOOP #2, no card-detect interrupt (polled) */
 &pcmcia {
