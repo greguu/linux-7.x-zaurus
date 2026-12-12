@@ -97,15 +97,6 @@
 		regulator-boot-on;
 	};
 
-	vcc_core: regulator-core {
-		compatible = "regulator-fixed";
-		regulator-name = "vcc_core";
-		regulator-min-microvolt = <1300000>;
-		regulator-max-microvolt = <1300000>;
-		regulator-always-on;
-		regulator-boot-on;
-	};
-
 	vcc_lcd_reg: regulator-lcd {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc_lcd";
@@ -443,6 +434,26 @@
 		lcdc_out: endpoint {
 			bus-width = <16>;
 			remote-endpoint = <&panel_in>;
+		};
+	};
+};
+
+/* Power I2C unit (PWR_SCL/PWR_SDA): the CPU core voltage regulator */
+&pwri2c {
+	status = "okay";
+
+	regulator@c {
+		compatible = "isil,isl6271a";
+		reg = <0x0c>;
+
+		regulators {
+			vcc_core: core-buck {
+				regulator-name = "vcc_core";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <1600000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
 		};
 	};
 };
