@@ -12,7 +12,7 @@ description:
   mutes and microphone bias.
 
 maintainers:
-  - TODO <todo@example.invalid>
+  - greguu <greguu@null.net>
 
 properties:
   compatible:
