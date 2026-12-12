@@ -17,7 +17,7 @@ description: |
   The SL-C1000 has socket 0 only.
 
 maintainers:
-  - TODO <todo@example.invalid>
+  - greguu <greguu@null.net>
 
 properties:
   compatible:
