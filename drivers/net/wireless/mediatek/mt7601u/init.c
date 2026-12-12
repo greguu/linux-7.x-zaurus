@@ -96,6 +96,10 @@ static void mt7601u_reset_csr_bbp(struct mt7601u_dev *dev)
 	mt7601u_wr(dev, MT_MAC_SYS_CTRL, 0);
 }
 
+static bool rx_agg_fs;
+module_param(rx_agg_fs, bool, 0444);
+MODULE_PARM_DESC(rx_agg_fs, "Enable USB RX bulk aggregation on full-speed links (default: off)");
+
 static void mt7601u_init_usb_dma(struct mt7601u_dev *dev)
 {
 	u32 val;
@@ -105,7 +109,7 @@ static void mt7601u_init_usb_dma(struct mt7601u_dev *dev)
 			 MT_USB_AGGR_SIZE_LIMIT) |
 	      MT_USB_DMA_CFG_RX_BULK_EN |
 	      MT_USB_DMA_CFG_TX_BULK_EN;
-	if (dev->in_max_packet == 512)
+	if (dev->in_max_packet == 512 || rx_agg_fs)
 		val |= MT_USB_DMA_CFG_RX_BULK_AGG_EN;
 	mt7601u_wr(dev, MT_USB_DMA_CFG, val);
 
