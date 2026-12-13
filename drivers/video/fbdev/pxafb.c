@@ -66,6 +66,7 @@
 #include <asm/irq.h>
 #include <asm/div64.h>
 #include <linux/platform_data/video-pxafb.h>
+#include <linux/platform_data/pxafb-drm.h>
 
 /*
  * Complain if VAR is out of range.
@@ -511,7 +512,7 @@ static int pxafb_check_var(struct fb_var_screeninfo *var, struct fb_info *info)
 			goto out;
 		}
 		pxafb_setmode(var, mode);
-		pr_info("pxafb: fixed mode %ux%u, pixclock %u ps\n",
+		pr_info("pxafb: fixed mode %ux%u, pixclock %lu ps\n",
 			mode->xres, mode->yres, mode->pixclock);
 	}
 
@@ -2446,6 +2447,23 @@ static int pxafb_probe(struct platform_device *dev)
 	 */
 	set_ctrlr_state(fbi, C_ENABLE);
 
+	/*
+	 * OPTIONAL Zaurus change, not for upstream: offer the rotated KMS front
+	 * end (drivers/gpu/drm/tiny/pxafb-drm.c) on top of this frame buffer.
+	 */
+	if (IS_ENABLED(CONFIG_DRM_PXAFB_ROTATE)) {
+		struct pxafb_drm_pdata pd = { .fb = &fbi->fb };
+
+		fbi->drm_pdev = platform_device_register_data(&dev->dev, "pxafb-drm",
+							      PLATFORM_DEVID_NONE, &pd,
+							      sizeof(pd));
+		if (IS_ERR(fbi->drm_pdev)) {
+			dev_warn(&dev->dev, "cannot create the pxafb-drm device: %ld\n",
+				 PTR_ERR(fbi->drm_pdev));
+			fbi->drm_pdev = NULL;
+		}
+	}
+
 	return 0;
 
 failed_free_cmap:
@@ -2472,6 +2490,7 @@ static void pxafb_remove(struct platform_device *dev)
 
 	pxafb_overlay_exit(fbi);
 	cancel_work_sync(&fbi->task);
+	platform_device_unregister(fbi->drm_pdev);
 	unregister_framebuffer(info);
 
 	pxafb_disable_controller(fbi);

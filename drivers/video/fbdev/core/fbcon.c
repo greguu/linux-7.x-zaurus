@@ -2719,8 +2719,13 @@ static void fbcon_modechanged(struct fb_info *info)
 	if (!par || par->currcon < 0)
 		return;
 	vc = vc_cons[par->currcon].d;
-	if (vc->vc_mode != KD_TEXT ||
-	    fbcon_info_from_console(par->currcon) != info)
+	/*
+	 * OPTIONAL Zaurus change: a vc in KD_GRAPHICS (a KMS client) still gets
+	 * the new geometry, only the drawing is skipped. Otherwise the vc keeps
+	 * the old rows/cols and the cursor redraw on return to KD_TEXT writes
+	 * outside the (smaller) frame buffer.
+	 */
+	if (fbcon_info_from_console(par->currcon) != info)
 		return;
 
 	/*
@@ -2764,8 +2769,10 @@ static void fbcon_modechanged(struct fb_info *info)
 			par->bitops->update_start(info);
 		}
 
-		fbcon_set_palette(vc, color_table);
-		update_screen(vc);
+		if (vc->vc_mode == KD_TEXT) {
+			fbcon_set_palette(vc, color_table);
+			update_screen(vc);
+		}
 	}
 }
 
