@@ -122,6 +122,7 @@ struct pxafb_info {
 	unsigned long		video_mem_phys;	/* physical address of frame buffer */
 	size_t			video_mem_size;	/* size of the frame buffer */
 	bool			video_mem_wc;	/* allocated with dma_alloc_wc() */
+	struct platform_device	*drm_pdev;	/* optional rotated KMS front end */
 	u16 *			palette_cpu;	/* virtual address of palette memory */
 	u_int			palette_size;
 
