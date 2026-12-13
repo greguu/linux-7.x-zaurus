@@ -129,6 +129,27 @@
 				de-active = <1>;
 				pixelclk-active = <1>;
 			};
+
+			/*
+			 * QVGA, 240x320: the panel doubles the pixels (corgi-lcd
+			 * switches it with RESCTL_QVGA when this mode is set).
+			 * Values from the 5.4 board file (pixclock 134617 ps).
+			 */
+			timing1: timing1 {
+				clock-frequency = <7428482>;
+				hactive = <240>;
+				vactive = <320>;
+				hsync-len = <20>;
+				hback-porch = <20>;
+				hfront-porch = <46>;
+				vsync-len = <2>;
+				vback-porch = <1>;
+				vfront-porch = <0>;
+				hsync-active = <0>;
+				vsync-active = <0>;
+				de-active = <1>;
+				pixelclk-active = <1>;
+			};
 		};
 
 		port {

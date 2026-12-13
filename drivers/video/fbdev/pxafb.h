@@ -121,8 +121,12 @@ struct pxafb_info {
 	void __iomem		*video_mem;	/* virtual address of frame buffer */
 	unsigned long		video_mem_phys;	/* physical address of frame buffer */
 	size_t			video_mem_size;	/* size of the frame buffer */
+	bool			video_mem_wc;	/* allocated with dma_alloc_wc() */
 	u16 *			palette_cpu;	/* virtual address of palette memory */
 	u_int			palette_size;
+
+	u_int			rotate;		/* 0..3, fbcon numbering; 0 = native */
+	u_int			hw_line_length;	/* bytes per line the LCD DMA reads */
 
 	u_int			lccr0;
 	u_int			lccr3;
