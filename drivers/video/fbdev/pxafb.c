@@ -93,6 +93,17 @@ static int setup_frame_dma(struct pxafb_info *fbi, int dma, int pal,
 
 static unsigned long video_mem_size = 0;
 
+/*
+ * OPTIONAL Zaurus change, not for upstream: allocate the frame buffer with
+ * dma_alloc_wc() so that the kernel and user space both see write-combined
+ * memory. With 0 the original alloc_pages_exact() buffer is used: the kernel
+ * then draws through the cached linear mapping while mmap() users write
+ * write-combined, and stale dirty cache lines can overwrite newer pixels.
+ */
+static bool wc_memory;
+module_param(wc_memory, bool, 0444);
+MODULE_PARM_DESC(wc_memory, "allocate the frame buffer write-combined (default 0, console scrolls 20-30% slower with 1)");
+
 static inline unsigned long
 lcd_readl(struct pxafb_info *fbi, unsigned int off)
 {
@@ -451,6 +462,28 @@ static int pxafb_adjust_timing(struct pxafb_info *fbi,
 }
 
 /*
+ * Geometry split (OPTIONAL iWMMXt rotation feature, not for upstream).
+ * fb.var is the logical geometry seen by applications and fbcon. The LCD
+ * controller always runs the native geometry. With fbi->rotate odd
+ * (fbcon numbering: 1 = CW, 3 = CCW) the two differ by an x/y swap.
+ * fbi->rotate is 0 until the rotation code is added: no behaviour change.
+ */
+static void pxafb_swap_xy(struct fb_var_screeninfo *var)
+{
+	swap(var->xres, var->yres);
+	swap(var->xres_virtual, var->yres_virtual);
+}
+
+static void pxafb_hw_var(struct pxafb_info *fbi,
+			 const struct fb_var_screeninfo *var,
+			 struct fb_var_screeninfo *hw)
+{
+	*hw = *var;
+	if (fbi->rotate & 1)
+		pxafb_swap_xy(hw);
+}
+
+/*
  *  pxafb_check_var():
  *    Get the video params out of 'var'. If a value doesn't fit, round it up,
  *    if it's too big, return -EINVAL.
@@ -465,32 +498,43 @@ static int pxafb_check_var(struct fb_var_screeninfo *var, struct fb_info *info)
 	struct pxafb_mach_info *inf = fbi->inf;
 	int err;
 
+	/* The checks below work on the native geometry. */
+	if (fbi->rotate & 1)
+		pxafb_swap_xy(var);
+
 	if (inf->fixed_modes) {
 		struct pxafb_mode_info *mode;
 
 		mode = pxafb_getmode(inf, var);
-		if (!mode)
-			return -EINVAL;
+		if (!mode) {
+			err = -EINVAL;
+			goto out;
+		}
 		pxafb_setmode(var, mode);
+		pr_info("pxafb: fixed mode %ux%u, pixclock %u ps\n",
+			mode->xres, mode->yres, mode->pixclock);
 	}
 
 	/* do a test conversion to BPP fields to check the color formats */
 	err = pxafb_var_to_bpp(var);
 	if (err < 0)
-		return err;
+		goto out;
 
 	pxafb_set_pixfmt(var, var_to_depth(var));
 
 	err = pxafb_adjust_timing(fbi, var);
 	if (err)
-		return err;
+		goto out;
 
 #ifdef CONFIG_CPU_FREQ
 	pr_debug("pxafb: dma period = %d ps\n",
 		 pxafb_display_dma_period(var));
 #endif
 
-	return 0;
+out:
+	if (fbi->rotate & 1)
+		pxafb_swap_xy(var);
+	return err;
 }
 
 /*
@@ -501,6 +545,7 @@ static int pxafb_set_par(struct fb_info *info)
 {
 	struct pxafb_info *fbi = container_of(info, struct pxafb_info, fb);
 	struct fb_var_screeninfo *var = &info->var;
+	struct fb_var_screeninfo hw;
 
 	if (var->bits_per_pixel >= 16)
 		fbi->fb.fix.visual = FB_VISUAL_TRUECOLOR;
@@ -517,6 +562,8 @@ static int pxafb_set_par(struct fb_info *info)
 
 	fbi->fb.fix.line_length = var->xres_virtual *
 				  var->bits_per_pixel / 8;
+	pxafb_hw_var(fbi, var, &hw);
+	fbi->hw_line_length = hw.xres_virtual * hw.bits_per_pixel / 8;
 	if (var->bits_per_pixel >= 16)
 		fbi->palette_size = 0;
 	else
@@ -539,7 +586,7 @@ static int pxafb_pan_display(struct fb_var_screeninfo *var,
 			     struct fb_info *info)
 {
 	struct pxafb_info *fbi = container_of(info, struct pxafb_info, fb);
-	struct fb_var_screeninfo newvar;
+	struct fb_var_screeninfo newvar, hw;
 	int dma = DMA_MAX + DMA_BASE;
 
 	if (fbi->state != C_ENABLE)
@@ -554,7 +601,8 @@ static int pxafb_pan_display(struct fb_var_screeninfo *var,
 	newvar.vmode &= ~FB_VMODE_YWRAP;
 	newvar.vmode |= var->vmode & FB_VMODE_YWRAP;
 
-	setup_base_frame(fbi, &newvar, 1);
+	pxafb_hw_var(fbi, &newvar, &hw);
+	setup_base_frame(fbi, &hw, 1);
 
 	if (fbi->lccr0 & LCCR0_SDS)
 		lcd_writel(fbi, FBR1, fbi->fdadr[dma + 1] | 0x1);
@@ -572,11 +620,29 @@ static int pxafb_pan_display(struct fb_var_screeninfo *var,
 static int pxafb_blank(int blank, struct fb_info *info)
 {
 	struct pxafb_info *fbi = container_of(info, struct pxafb_info, fb);
+	int i;
 
-	/* Only unblank is acted on; blanking leaves the controller running. */
-	if (blank == FB_BLANK_UNBLANK)
+	switch (blank) {
+	case FB_BLANK_POWERDOWN:
+	case FB_BLANK_VSYNC_SUSPEND:
+	case FB_BLANK_HSYNC_SUSPEND:
+	case FB_BLANK_NORMAL:
+		if (fbi->fb.fix.visual == FB_VISUAL_PSEUDOCOLOR ||
+		    fbi->fb.fix.visual == FB_VISUAL_STATIC_PSEUDOCOLOR)
+			for (i = 0; i < fbi->palette_size; i++)
+				pxafb_setpalettereg(i, 0, 0, 0, 0, info);
+
+		pxafb_schedule_work(fbi, C_DISABLE);
+		/* TODO if (pxafb_blank_helper) pxafb_blank_helper(blank); */
+		break;
+
+	case FB_BLANK_UNBLANK:
+		/* TODO if (pxafb_blank_helper) pxafb_blank_helper(blank); */
+		if (fbi->fb.fix.visual == FB_VISUAL_PSEUDOCOLOR ||
+		    fbi->fb.fix.visual == FB_VISUAL_STATIC_PSEUDOCOLOR)
+			fb_set_cmap(&fbi->fb.cmap, info);
 		pxafb_schedule_work(fbi, C_ENABLE);
-
+	}
 	return 0;
 }
 
@@ -1076,15 +1142,14 @@ static void setup_base_frame(struct pxafb_info *fbi,
                              struct fb_var_screeninfo *var,
                              int branch)
 {
-	struct fb_fix_screeninfo *fix = &fbi->fb.fix;
 	int nbytes, dma, pal, bpp = var->bits_per_pixel;
 	unsigned long offset;
 
 	dma = DMA_BASE + (branch ? DMA_MAX : 0);
 	pal = (bpp >= 16) ? PAL_NONE : PAL_BASE + (branch ? PAL_MAX : 0);
 
-	nbytes = fix->line_length * var->yres;
-	offset = fix->line_length * var->yoffset + fbi->video_mem_phys;
+	nbytes = fbi->hw_line_length * var->yres;
+	offset = fbi->hw_line_length * var->yoffset + fbi->video_mem_phys;
 
 	if (fbi->lccr0 & LCCR0_SDS) {
 		nbytes = nbytes / 2;
@@ -1330,7 +1395,12 @@ static void setup_parallel_timing(struct pxafb_info *fbi,
 static int pxafb_activate_var(struct fb_var_screeninfo *var,
 			      struct pxafb_info *fbi)
 {
+	struct fb_var_screeninfo hw;
 	u_long flags;
+
+	/* The controller runs the native geometry. */
+	pxafb_hw_var(fbi, var, &hw);
+	var = &hw;
 
 	/* Update shadow copy atomically */
 	local_irq_save(flags);
@@ -1442,6 +1512,8 @@ static void pxafb_enable_controller(struct pxafb_info *fbi)
 
 static void pxafb_disable_controller(struct pxafb_info *fbi)
 {
+	uint32_t lccr0;
+
 #ifdef CONFIG_FB_PXA_SMARTPANEL
 	if (fbi->lccr0 & LCCR0_LCDT) {
 		wait_for_completion_timeout(&fbi->refresh_done,
@@ -1450,10 +1522,16 @@ static void pxafb_disable_controller(struct pxafb_info *fbi)
 	}
 #endif
 
-	/*
-	 * Drop the gate clock: S2RAM clears CKEN, and the gate bit is only
-	 * written again on the 0->1 enable transition at resume.
-	 */
+	/* Clear LCD Status Register */
+	lcd_writel(fbi, LCSR, 0xffffffff);
+
+	lccr0 = lcd_readl(fbi, LCCR0) & ~LCCR0_LDM;
+	lcd_writel(fbi, LCCR0, lccr0);
+	lcd_writel(fbi, LCCR0, lccr0 | LCCR0_DIS);
+
+	wait_for_completion_timeout(&fbi->disable_done, msecs_to_jiffies(200));
+
+	/* disable LCD controller clock */
 	clk_disable_unprepare(fbi->clk);
 }
 
@@ -1666,22 +1744,47 @@ static const struct dev_pm_ops pxafb_pm_ops = {
 };
 #endif
 
+static void pxafb_free_video_memory(struct pxafb_info *fbi)
+{
+	if (fbi->video_mem_wc)
+		dma_free_wc(fbi->dev, fbi->video_mem_size,
+			    (__force void *)fbi->video_mem, fbi->video_mem_phys);
+	else
+		free_pages_exact((__force void *)fbi->video_mem,
+				 fbi->video_mem_size);
+}
+
 static int pxafb_init_video_memory(struct pxafb_info *fbi)
 {
 	int size = PAGE_ALIGN(fbi->video_mem_size);
 
-	fbi->video_mem = alloc_pages_exact(size, GFP_KERNEL | __GFP_ZERO);
-	if (fbi->video_mem == NULL)
-		return -ENOMEM;
+	if (wc_memory) {
+		dma_addr_t dma;
+		void *mem = dma_alloc_wc(fbi->dev, size, &dma,
+					 GFP_KERNEL | __GFP_ZERO);
 
-	fbi->video_mem_phys = virt_to_phys(fbi->video_mem);
+		if (!mem)
+			return -ENOMEM;
+		fbi->video_mem = (__force void __iomem *)mem;
+		fbi->video_mem_phys = dma;
+		fbi->video_mem_wc = true;
+	} else {
+		fbi->video_mem = alloc_pages_exact(size,
+						   GFP_KERNEL | __GFP_ZERO);
+		if (fbi->video_mem == NULL)
+			return -ENOMEM;
+		fbi->video_mem_phys = virt_to_phys(fbi->video_mem);
+	}
 	fbi->video_mem_size = size;
+	dev_info(fbi->dev, "frame buffer %d KiB at 0x%lx, %s\n", size / 1024,
+		 fbi->video_mem_phys, fbi->video_mem_wc ?
+		 "write-combined (dma_alloc_wc)" : "cached linear mapping");
 
 	fbi->fb.fix.smem_start	= fbi->video_mem_phys;
 	fbi->fb.fix.smem_len	= fbi->video_mem_size;
 	fbi->fb.screen_base	= fbi->video_mem;
 
-	return fbi->video_mem ? 0 : -ENOMEM;
+	return 0;
 }
 
 static void pxafb_decode_mach_info(struct pxafb_info *fbi,
@@ -2088,6 +2191,15 @@ static int of_get_pxafb_display(struct device *dev, struct device_node *disp,
 	if (!info->modes)
 		goto out;
 	info->num_modes = timings->num_timings;
+	/*
+	 * OPTIONAL Zaurus change, not for upstream: with more than one timing
+	 * the DT lists the fixed modes of the panel (for example VGA and QVGA),
+	 * as the old board files did with fixed_modes.
+	 */
+	if (timings->num_timings > 1)
+		info->fixed_modes = 1;
+	dev_info(dev, "%d display timings, fixed modes %s\n",
+		 timings->num_timings, str_yes_no(info->fixed_modes));
 
 	for (i = 0; i < timings->num_timings; i++) {
 		ret = videomode_from_timings(timings, &vm, i);
@@ -2340,7 +2452,7 @@ failed_free_cmap:
 	if (fbi->fb.cmap.len)
 		fb_dealloc_cmap(&fbi->fb.cmap);
 failed_free_mem:
-	free_pages_exact(fbi->video_mem, fbi->video_mem_size);
+	pxafb_free_video_memory(fbi);
 failed_free_dma:
 	dma_free_coherent(&dev->dev, fbi->dma_buff_size,
 			fbi->dma_buff, fbi->dma_buff_phys);
@@ -2367,7 +2479,7 @@ static void pxafb_remove(struct platform_device *dev)
 	if (fbi->fb.cmap.len)
 		fb_dealloc_cmap(&fbi->fb.cmap);
 
-	free_pages_exact(fbi->video_mem, fbi->video_mem_size);
+	pxafb_free_video_memory(fbi);
 
 	dma_free_coherent(&dev->dev, fbi->dma_buff_size, fbi->dma_buff,
 			  fbi->dma_buff_phys);
