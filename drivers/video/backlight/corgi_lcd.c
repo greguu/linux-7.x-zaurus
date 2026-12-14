@@ -278,6 +278,10 @@ static void corgi_lcd_power_on(struct corgi_lcd *lcd)
 	corgi_ssp_lcdtg_send(lcd, PICTRL_ADRS, 0);
 
 	/* Set Phase Adjust */
+	dev_info(&lcd->spi_dev->dev,
+		 "power on, mode %s (sharpsl_param.phadadj %d)\n",
+		 lcd->mode == CORGI_LCD_MODE_VGA ? "VGA" : "QVGA",
+		 sharpsl_param.phadadj);
 	lcdtg_set_phadadj(lcd, lcd->mode);
 
 	/* Initialize for Input Signals from ATI */
@@ -349,6 +353,10 @@ static int corgi_lcd_set_mode(struct lcd_device *ld, u32 xres, u32 yres)
 	if (lcd->mode == mode)
 		return 0;
 
+	dev_info(&lcd->spi_dev->dev,
+		 "set_mode %ux%u -> %s (sharpsl_param.phadadj %d)\n", xres, yres,
+		 mode == CORGI_LCD_MODE_VGA ? "VGA" : "QVGA",
+		 sharpsl_param.phadadj);
 	lcdtg_set_phadadj(lcd, mode);
 
 	switch (mode) {
